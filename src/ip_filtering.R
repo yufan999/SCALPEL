@@ -17,20 +17,48 @@ parser$add_argument('output_read_ids', type="character", help='path of output fi
 parser$add_argument('output_bed_unique', type="character", help='path of output file for read mapped in unique transcript gene')
 parser$add_argument('output_ip', type="character", help='path of output ips')
 parser$add_argument('output_path', type='character', help='path of output reads file')
+# fork additions
+parser$add_argument('--allow_empty_ipdb', action='store_true', default=FALSE,
+                    help='allow an empty IP reference for this chromosome (otherwise stop with an error)')
+parser$add_argument('--stats_out', type='character', default=NULL, help='path of a one-row TSV with kept/removed counts')
+parser$add_argument('--label', type='character', default='', help='label written to the stats row, e.g. sample:chr')
 args = parser$parse_args()
 
 #params
 THRESHOLD_IP_DIST = as.numeric(args$threshold_dist)
+if (is.na(THRESHOLD_IP_DIST)) stop("ip_filtering: threshold_dist is not numeric: ", args$threshold_dist)
+
+write_stats = function(status, ip_sites, ip_sites_mapped, removed_plus, removed_minus, reads_in, reads_out) {
+    if (is.null(args$stats_out)) return(invisible(NULL))
+    st = data.table(label = args$label, status = status, threshold = THRESHOLD_IP_DIST,
+                    ip_sites = ip_sites, ip_sites_mapped = ip_sites_mapped,
+                    fragments_removed_plus = removed_plus, fragments_removed_minus = removed_minus,
+                    reads_in = reads_in, reads_out = reads_out)
+    fwrite(st, file = args$stats_out, sep = "\t")
+    message(paste(names(st), st[1, ], sep = "=", collapse = " "))
+}
 
 #0. Opening
 #-----------
 message("Opening...")
 #reads
 reads = readRDS(args$reads)
+READS_IN = nrow(distinct(reads, readID))
 #ipdb
 ipdb = fread(args$ip_file,col.names = c("seqnames.ip","start.ip","end.ip","c4","c5","strand.ip"), nThread=1)
+IP_SITES = nrow(ipdb)
+
+# fork: an empty IP reference used to fall through silently and skip IP filtering
+if (IP_SITES == 0 && !isTRUE(args$allow_empty_ipdb)) {
+    stop("ip_filtering: IP reference '", args$ip_file, "' has no sites (", args$label, "). ",
+         "Internal priming filtering would be skipped. Check --ipdb, or allow this chromosome with --ip_allow_empty_chr.")
+}
+if (IP_SITES > 0 && (!is.numeric(ipdb$start.ip) || !is.numeric(ipdb$end.ip) || !all(ipdb$strand.ip %in% c("+", "-")))) {
+    stop("ip_filtering: IP reference '", args$ip_file, "' is not <chr> <start> <end> <name> <score> <strand(+/-)>")
+}
 
 if(nrow(ipdb)==0){
+    message("ip_filtering: empty IP reference allowed for ", args$label, "; IP filtering skipped")
 
     #return void ipdb
     message("write ip sites mapped...")
@@ -60,6 +88,7 @@ if(nrow(ipdb)==0){
     saveRDS(reads, file=args$output_path)
     #fwrite(reads, file=args$output_path, sep="\t", row.names=F, col.names=T, nThread=1)
     fwrite(reads_unique, file=args$output_bed_unique, sep="\t", row.names=F, col.names=F,  nThread=1)
+    write_stats("skipped_empty_ipdb_allowed", 0L, 0L, 0L, 0L, READS_IN, READS_IN)
 
 
 }else {
@@ -95,16 +124,22 @@ if(nrow(ipdb)==0){
     ipdb %>% fwrite(file=args$output_ip, sep="\t",row.names=F,col.names=F, nThread=2)
 
 
+    IP_SITES_MAPPED = nrow(ipdb)
+
     #Merging
     message("ip sites filtering...")
-    trs_todel = (reads %>%
+    # NOTE (fork): the second ifelse() below overwrites the first, so as in upstream only
+    # '-' strand fragments can be removed. Kept unchanged for equivalence with upstream;
+    # the per-strand counts in the stats file make this visible. See APA_AGENT_CHANGES.md.
+    todel = reads %>%
       left_join(ipdb) %>%
       #discard all fragment upstream of an IP position
       mutate(check=ifelse((!is.na(start.ip)) & strand=="+" & fg.end<start.ip,T,F),
              check=ifelse((!is.na(start.ip)) & strand=="-" & fg.start>end.ip,T,F),
              ftrs = paste0(transcript_name,"_",frag.id)) %>%
       dplyr::filter(check==T) %>%
-      distinct(ftrs))$ftrs
+      distinct(ftrs, strand)
+    trs_todel = unique(todel$ftrs)
 
     #filtering
     reads = reads %>%
@@ -113,7 +148,9 @@ if(nrow(ipdb)==0){
       distinct(seqnames.rd,start.rd,end.rd,strand.rd,start.rdR,frag.id,start,end,gene_name,transcript_name,bulk_TPMperc,readID)
 
     #writing readID
-    distinct(reads, readID) %>% fwrite(file=args$output_read_ids, sep="\t")
+    read_ids = distinct(reads, readID)
+    READS_OUT = nrow(read_ids)
+    read_ids %>% fwrite(file=args$output_read_ids, sep="\t")
     reads = reads %>% dplyr::select(!readID)
 
 
@@ -130,5 +167,8 @@ if(nrow(ipdb)==0){
     reads = reads %>% dplyr::rename(dist_END="start.rdR")
     saveRDS(reads, file=args$output_path)
     fwrite(reads_unique, file=args$output_bed_unique, sep="\t", row.names=F, col.names=F,  nThread=1)
+    write_stats("filtered", IP_SITES, IP_SITES_MAPPED,
+                sum(todel$strand == "+"), sum(todel$strand == "-"),
+                READS_IN, READS_OUT)
 
 }

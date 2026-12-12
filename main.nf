@@ -38,6 +38,7 @@ if( params.help )
         - transcriptomic distance threshold [--dt_threshold] (optional, default 600bp): ${params.dt_threshold}
         - transcriptomic end distance threshold [--de_threshold] (optional, default 30bp): ${params.de_threshold}
         - minimal distance of internal priming sites (IP) from isoform 3'ends [--ip_threshold] (optional, 60nuc): ${params.ip_threshold}
+        - chromosomes allowed to have no IP sites in --ipdb, comma-separated [--ip_allow_empty_chr] (optional, default none; any other empty chromosome stops the run): ${params.ip_allow_empty_chr}
         - gene fraction abundance threshold [--gene_fraction] (optional, default '98%'): ${params.gene_fraction}
         - binsize threshold for transcriptomic distance based probability [--binsize] (optional, default '20): ${params.binsize}
         - output directory for the Nextflow workflow [--outputDir] (optional, default './results'): ${params.outputDir}
@@ -52,6 +53,31 @@ if (!params.transcriptome) error("Missing --transcriptome [Provide a transcripto
 if (!params.gtf) error("Missing --gtf [Provide a GTF annotation file]")
 if (!params.ipdb) error("Missing --ipdb [Provide a internal priming annotation reference file]")
 if (!params.sequencing) error("Missing --sequencing  [dropseq / chromium]")
+
+
+// Validate the internal priming reference before anything runs (fork change: fail loudly).
+// ip_splitting reads it with gawk and ip_filtering.R with fread, so it must be a plain
+// 6-column tab-separated text file. A .tar.gz/.gz passed here used to yield empty per-chromosome
+// shards and silently disable internal priming filtering.
+def validate_ipdb(String path) {
+    def f = file(path)
+    if (!f.exists() || f.isDirectory())
+        error("--ipdb not found or not a regular file: ${path}")
+    if (f.size() == 0)
+        error("--ipdb is empty: ${path}")
+    byte[] head = new byte[512]
+    int nread = f.withInputStream { it.read(head) }
+    def hint = "Extract the plain-text track first, e.g. 'tar -xOzf ${f.name} > hg38.polyA.track' (tar.gz) or 'gzip -dc ${f.name} > hg38.polyA.track' (gz), and pass that file to --ipdb."
+    if (nread >= 2 && (head[0] & 0xff) == 0x1f && (head[1] & 0xff) == 0x8b)
+        error("--ipdb is gzip-compressed (magic 1f8b): ${path}. ${hint}")
+    if (nread >= 262 && new String(head, 257, 5, 'US-ASCII') == 'ustar')
+        error("--ipdb is a tar archive: ${path}. ${hint}")
+    def first = f.withReader { it.readLine() }
+    def cols = first == null ? [] : first.split('\t', -1) as List
+    if (cols.size() != 6 || !(cols[1] ==~ /\d+/) || !(cols[2] ==~ /\d+/) || !(cols[5] in ['+', '-']))
+        error("--ipdb first line is not 6 tab-separated columns <chr> <start> <end> <name> <score> <strand(+/-)>: ${path}\n  got: ${first}")
+}
+validate_ipdb("${params.ipdb}")
 
 
 // - Load Functions / Modules / Workflows / Subworkflows
@@ -91,6 +117,7 @@ log.info """\
         - transcriptomic distance threshold [--dt_threshold] (optional, default 600bp): ${params.dt_threshold}
         - transcriptomic end distance threshold [--de_threshold] (optional, default 30bp): ${params.de_threshold}
         - minimal distance of internal priming sites (IP) from isoform 3'ends [--ip_threshold] (optional, 60nuc): ${params.ip_threshold}
+        - chromosomes allowed to have no IP sites in --ipdb, comma-separated [--ip_allow_empty_chr] (optional, default none; any other empty chromosome stops the run): ${params.ip_allow_empty_chr}
         - gene fraction abundance threshold [--gene_fraction] (optional, default '98%'): ${params.gene_fraction}
         - binsize threshold for transcriptomic distance based probability [--binsize] (optional, default '20): ${params.binsize}
         - output directory for the Nextflow workflow [--outputDir] (optional, default './results'): ${params.outputDir}
