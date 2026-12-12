@@ -10,12 +10,30 @@
 | `src/combined_cell_umi_tag.py`（新增） | 给每条 read 生成临时标签 `XU:Z:<CB>_<UB>`，并统计缺少 CB 或 UB 的 reads，统计 JSON 输出到 stderr |
 | `workflows/annotation_preprocessing.nf` | salmon 的 `-p` 由固定的 4 改为 `task.cpus` |
 | `src/merge_DGE_PRED.R`、`src/APAtoseurat.R`、`workflows/isoform_quantification.nf` | DGE 改为稀疏矩阵，避免 `pivot_wider` 在大数据上整数溢出（见下）；`dge_generation` 的 `publishDir` 用 `saveAs` 把 `*_APADGE_discarded.tsv` 发布到 `<outputDir>/dge_discarded/`，其余输出仍在 `<outputDir>/` |
-| `nextflow.config` | 资源设置改为作者机器的值：`params.cpus = 40`、`params.memory = 350.GB`、`time = '2000h'`、`small_rec` 的 `maxRetries = 1`（上游为 16 / 40 GB / 4h / 3） |
+| `nextflow.config` | 资源设置改为作者机器的值：`params.cpus = 40`、`params.memory = 350.GB`、`time = '2000h'`、`small_rec` 的 `maxRetries = 1`（上游为 16 / 40 GB / 4h / 3）；新增 `ip_allow_empty_chr = ''` |
+| `main.nf`、`workflows/reads_processing.nf`、`src/ip_filtering.R` | 内部引物（IP）参考出错时显式报错，不再静默跳过过滤；`ip_filtering` 新增第 7 个输出 `<chr>_ipf.stats.tsv`（见下） |
 
 ## 测试
 
 - `Rscript tests/check_sparse_dge.R`：将稀疏 DGE 与上游 `3c31ffc` 的稠密脚本逐值对照，覆盖 EM-discarded、NaN/Inf、重复、空输入及 140000×16600 大矩阵。需要 Seurat、data.table、Matrix、argparse 等 R 包，且克隆中须有 `3c31ffc` 历史对象。
 - `python3 tests/check_dedup_tagger.py`：用合成 BAM 检查 tagger 和 samtools markdup；PATH 中需要 samtools，bam2bed 可选。
+- `Rscript tests/check_ip_filtering.R`：用合成 reads 检查 `ip_filtering.R`：空参考报错、显式放行、负链正例剔除、阈值负例、格式错误报错，以及统计文件。
+- `NEXTFLOW=<nextflow> bash tests/check_ip_reference.sh`：检查 `main.nf` 对 tar.gz / gz / 列数不对 / 不存在的 `--ipdb` 直接报错，以及 `ip_splitting` 空分片报错与 `--ip_allow_empty_chr` 放行（驱动脚本 `tests/check_ip_splitting.nf`）。
+
+## 内部引物（IP）参考：显式报错
+
+**问题（上游即存在）：**上游 README 给出的人类 IP 参考是 `hg38_ipriming_sites.bed.tar.gz`（Zenodo 15717592），但没有说明要先解包；`ip_splitting` 直接对 `--ipdb` 执行 `gawk '$1==chr'`，`main.nf` 也不解压。传入 tar.gz 时每条染色体分片都是 0 字节，`ip_filtering.R` 的 `nrow(ipdb)==0` 分支随即放行全部 reads，退出码 0，IP 过滤被静默跳过。上游 issue #25 确认该 tar.gz 与 `*.polyA.track` 是同一份数据（作者表示留待 nf-core 版本处理）。该 tar.gz 只有一个成员 `refdata-gex-GRCh38-2020-A.polyA.track`（六列、制表符分隔、34,386,681 行，chr1–22/X/Y/M 均有位点，chrM 112 个），解包即为上游预期的输入。
+
+**改动：**
+
+- `main.nf`：启动前检查 `--ipdb`，在不存在、为空、gzip 压缩（含 tar.gz）、tar 归档，或首行不是 6 列制表符 `<chr> <start> <end> <name> <score> <+/->` 时直接报错，并提示解包命令。
+- `ip_splitting`：输入为 gzip 时报错；分片为 0 行时报错，除非该染色体列在 `--ip_allow_empty_chr`（逗号分隔，默认空）中，放行时向 stderr 写 WARNING。分片命令本身（`gawk`）未改。
+- `ip_filtering.R`：参考为 0 行时 `stop()`，只有带 `--allow_empty_ipdb`（由 `--ip_allow_empty_chr` 决定）才走原来的放行分支；参考非空时检查 start/end 为数值、strand 为 `+`/`-`。新增 `--stats_out`、`--label`，写一行统计：`label status threshold ip_sites ip_sites_mapped fragments_removed_plus fragments_removed_minus reads_in reads_out`，`status` 为 `filtered` 或 `skipped_empty_ipdb_allowed`。过滤逻辑未改。
+- 坐标不做转换：与上游一致，IP 的 start 原样用于 `GRanges`（`mapping_filtering.R` 对 reads 的 start 做了 `+1`，IP 没有）。
+
+**等效性：**2026-12-13 用 Ovary `ovary1` 的 chr21 mapping 结果和解包参考的 chr21 分片（471,942 个位点）分别运行改动前后的 `ip_filtering.R`：`chr21.readid`、`chr21_unique.reads`、`chr21_mapped.ipdb` 逐字节相同，`chr21_ipf.reads` 的 RDS `identical()` 为 TRUE。统计为 1,236 个位点映射到转录本，剔除 52,661 个负链片段，reads 由 115,843 降到 94,835；同一输入在旧的空分片下保留 115,843 条。
+
+**上游遗留、未修改：**`ip_filtering.R` 中判断待删片段的两句 `mutate(check=ifelse(...))`，第二句（负链）覆盖了第一句（正链），因此只有负链转录本会剔除 IP 片段，正链从不剔除（上面 chr21 的 `fragments_removed_plus` 为 0）。为保持与上游等效未改，统计文件中按链分列使其可见；是否修正需单独决定，修正后结果将不再与上游等效。
 
 ## dedup_mode
 
@@ -50,6 +68,8 @@ Chromium 分支始终使用 `-D CB:${bc_path}` 过滤细胞。未传 `--barcodes
 ## 在 scAPA_Agent 中的用法
 
 scAPA_Agent 的 `modules/05_scalpel/05_1_SCALPEL_nextflow.sh` 以 `tools/SCALPEL/main.nf` 运行本仓库，用 `--dedup_mode` 传入去重模式，用 `-c config/05_scalpel/scalpel_resources.config` 覆盖资源。多文库联合运行（一张 samplesheet、单次 Nextflow 任务）在 Agent 一侧实现，不在本仓库。
+
+使用本版本后，Agent 的 `SCALPEL_IPDB_FILE` 必须指向解包后的纯文本 track；仍指向 `hg38_ipriming_sites.bed.tar.gz` 时，`main.nf` 会在启动阶段报错退出。
 
 scAPA_Agent 的 `make test` 不再包含这两个测试，需要时在 `tools/SCALPEL` 下按上面的命令运行。
 
