@@ -40,13 +40,25 @@ gtf = rbind(
   ex("GJ", "-", "TJ1", c(51001, 51601, 51901), c(51200, 51650, 52000)),
   ex("GJ", "-", "TJ2", c(51001, 51601, 51901), c(51190, 51700, 52000)),
   ex("GJ", "-", "TJ3", c(51001, 51601, 51901), c(51200, 51700, 52000)),
-  ex("GJ", "-", "TJ4", c(51001, 51601, 51901), c(51200, 51700, 52000))
+  ex("GJ", "-", "TJ4", c(51001, 51601, 51901), c(51200, 51700, 52000)),
+  # GK '+': TK1 and TK2 have two exons in the window and match (their 5'-most boundary differs, which is free);
+  # TK3 shares them and has a third exon. TK1/TK2 are collapsed (upstream recorded only at TK3's third exon)
+  ex("GK", "+", "TK1", c(61301, 61801), c(61400, 62000)),
+  ex("GK", "+", "TK2", c(61311, 61801), c(61400, 62000)),
+  ex("GK", "+", "TK3", c(61001, 61301, 61801), c(61100, 61400, 62000)),
+  # GL '-': mirror of GK
+  ex("GL", "-", "TL1", c(71001, 71601), c(71200, 71700)),
+  ex("GL", "-", "TL2", c(71001, 71601), c(71200, 71690)),
+  ex("GL", "-", "TL3", c(71001, 71601, 71901), c(71200, 71700, 72000))
 )
 write.table(gtf, "chr21.gtf", sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
-qf = data.frame(gene_name = c("GP", "GP", "GM", "GM", "GC", "GC", "GD", "GD", rep("GI", 4), rep("GJ", 4)),
+qf = data.frame(gene_name = c("GP", "GP", "GM", "GM", "GC", "GC", "GD", "GD", rep("GI", 4), rep("GJ", 4),
+                              rep("GK", 3), rep("GL", 3)),
                 transcript_name = c("TP1", "TP2", "TM1", "TM2", "TC1", "TC2", "TD1", "TD2",
-                                    "TI1", "TI2", "TI3", "TI4", "TJ1", "TJ2", "TJ3", "TJ4"),
-                bulk_TPMperc = c(60, 40, 60, 40, 60, 40, 60, 40, 30, 30, 25, 15, 30, 30, 25, 15))
+                                    "TI1", "TI2", "TI3", "TI4", "TJ1", "TJ2", "TJ3", "TJ4",
+                                    "TK1", "TK2", "TK3", "TL1", "TL2", "TL3"),
+                bulk_TPMperc = c(60, 40, 60, 40, 60, 40, 60, 40, 30, 30, 25, 15, 30, 30, 25, 15,
+                                 50, 30, 20, 50, 30, 20))
 write.table(qf, "merge_quants.txt", sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
 
 rscript = file.path(R.home("bin"), "Rscript")
@@ -76,12 +88,15 @@ check("'+' isoforms with 3' ends within de_threshold are collapsed", "TC1_TC2" %
 check("'-' isoforms with 3' ends within de_threshold are collapsed", "TD1_TD2" %in% groups)
 check("'+' only isoforms matching at every exon are collapsed", "TI3_TI4" %in% groups && sum(coll$gene_name == "GI") == 1)
 check("'-' only isoforms matching at every exon are collapsed", "TJ3_TJ4" %in% groups && sum(coll$gene_name == "GJ") == 1)
-check("exactly four collapsed groups", length(groups) == 4)
+check("'+' matching isoforms shorter than another cluster member are collapsed", "TK1_TK2" %in% groups && sum(coll$gene_name == "GK") == 1)
+check("'-' matching isoforms shorter than another cluster member are collapsed", "TL1_TL2" %in% groups && sum(coll$gene_name == "GL") == 1)
+check("exactly six collapsed groups", length(groups) == 6)
 check("kept transcripts", identical(kept, sort(c("TP1", "TP2", "TM1", "TM2", "TC1", "TD1",
-                                                  "TI1", "TI2", "TI3", "TJ1", "TJ2", "TJ3"))))
+                                                  "TI1", "TI2", "TI3", "TJ1", "TJ2", "TJ3",
+                                                  "TK1", "TK3", "TL1", "TL3"))))
 check("collapsed '+' representative takes the farthest 3' end", max(exons$end[exons$transcript_name == "TC1"]) == 22000)
 check("collapsed '-' representative takes the farthest 3' end", min(exons$start[exons$transcript_name == "TD1"]) == 31001)
-check("log reports the collapsed group count", any(grepl("gtf_processing\\[chr21\\]: collapsed isoform groups: 4$", log)))
+check("log reports the collapsed group count", any(grepl("gtf_processing\\[chr21\\]: collapsed isoform groups: 6$", log)))
 
 setwd(owd)
 if (n_fail > 0) {
