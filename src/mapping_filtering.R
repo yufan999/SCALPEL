@@ -11,6 +11,8 @@ parser = ArgumentParser(description='Filtering of unmappeds reads and Cleaning')
 parser$add_argument('bed', type='character', help='path of bed_gtf file')
 parser$add_argument('exons', type='character', help='path of exons file')
 parser$add_argument('output_path', type='character', help='path of output bed file')
+# fork addition
+parser$add_argument('--label', type='character', default='', help='label for log messages, e.g. sample:chr')
 args = parser$parse_args()
 
 
@@ -22,9 +24,12 @@ reads = fread(
   nThread=1)
 
 #-discard inconsistent fragments
-frags_toDel = dplyr::distinct(reads, frag.id) %>% tidyr::separate(frag.id, into = c("bc","umi"), sep="::", remove=F) %>%
-    dplyr::filter(is.na(frag.id))
+# fork: upstream filtered on is.na(frag.id), which is never TRUE after separate(), so fragments
+# without a cell barcode or UMI were never discarded. Discard them as intended and report the count.
+frags_toDel = dplyr::distinct(reads, frag.id) %>% tidyr::separate(frag.id, into = c("bc","umi"), sep="::", remove=F, fill="right") %>%
+    dplyr::filter(is.na(bc) | is.na(umi) | bc == "" | umi == "")
 reads = dplyr::filter(reads, !frag.id %in% frags_toDel$frag.id)
+message("mapping_filtering[", args$label, "]: fragments without CB/UMI discarded: ", nrow(frags_toDel))
 
 #exons
 gtf = fread(args$exons, nThread=1)
@@ -80,10 +85,14 @@ trs.todel = (reads %>%
   group_by(frag.id,transcript_name) %>%
   dplyr::reframe(nb.readIDs_counted = n_distinct(readID), nb.readIDs_tot,ftrs) %>%
   distinct() %>%
-  dplyr::filter(nb.readIDs_tot!=nb.readIDs_tot) %>%
+  # fork: upstream compared nb.readIDs_tot with itself (always FALSE), so this filter never removed anything
+  dplyr::filter(nb.readIDs_counted!=nb.readIDs_tot) %>%
   data.table())$ftrs
+n_ftrs_before = dplyr::n_distinct(reads$ftrs)
 reads = reads %>%
   dplyr::filter(!(ftrs %in% trs.todel)) %>% data.table()
+message("mapping_filtering[", args$label, "]: filter c removed ", length(unique(trs.todel)),
+        " of ", n_ftrs_before, " fragment-transcript pairs not covering all reads of the fragment")
 
 
 #d. checks spliced reads coherency

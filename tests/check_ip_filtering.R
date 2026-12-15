@@ -63,14 +63,13 @@ c = run("positive", ip_ok)
 check(c$status == 0, "positive control exits 0")
 check(!is.null(c$stats) && c$stats$status == "filtered" && c$stats$ip_sites == 2 &&
       c$stats$ip_sites_mapped == 2, "both IP sites map to their transcripts")
-check(!is.null(c$ids) && !("r1" %in% c$ids) && all(c("r2", "r4") %in% c$ids),
+check(!is.null(c$ids) && !("r1" %in% c$ids) && all(c("r2", "r4") %in% c$ids) && length(c$ids) == 2,
       "r1 removed, r2/r4 kept")
 check(!is.null(c$stats) && c$stats$fragments_removed_minus == 1 && c$stats$reads_in == 4,
       "stats count one removed '-' fragment")
-# Upstream behaviour: the '+' strand check is overwritten, so r3 is not removed.
-# This assertion documents it; change it deliberately if that upstream logic is ever fixed.
-check(!is.null(c$stats) && c$stats$fragments_removed_plus == 0 && "r3" %in% c$ids,
-      "upstream behaviour kept: no '+' strand removal")
+# Fork fix: the '+' strand check is no longer overwritten, so r3 (5' of the '+' IP site) is removed.
+check(!is.null(c$stats) && c$stats$fragments_removed_plus == 1 && !("r3" %in% c$ids),
+      "'+' strand fragment 5' of the IP site is removed")
 
 # D. negative control: IP site closer than the threshold to the 3' end is ignored
 d = run("threshold", ip_ok, thr = 600)

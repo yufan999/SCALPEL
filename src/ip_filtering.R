@@ -128,14 +128,14 @@ if(nrow(ipdb)==0){
 
     #Merging
     message("ip sites filtering...")
-    # NOTE (fork): the second ifelse() below overwrites the first, so as in upstream only
-    # '-' strand fragments can be removed. Kept unchanged for equivalence with upstream;
-    # the per-strand counts in the stats file make this visible. See APA_AGENT_CHANGES.md.
+    # fork: upstream's second ifelse() returned F instead of keeping the '+' result, so only
+    # '-' strand fragments were ever removed. Fixed: the '-' check now keeps the '+' result.
+    # Per-strand counts are written to the stats file. See APA_AGENT_CHANGES.md.
     todel = reads %>%
       left_join(ipdb) %>%
       #discard all fragment upstream of an IP position
       mutate(check=ifelse((!is.na(start.ip)) & strand=="+" & fg.end<start.ip,T,F),
-             check=ifelse((!is.na(start.ip)) & strand=="-" & fg.start>end.ip,T,F),
+             check=ifelse((!is.na(start.ip)) & strand=="-" & fg.start>end.ip,T,check),
              ftrs = paste0(transcript_name,"_",frag.id)) %>%
       dplyr::filter(check==T) %>%
       distinct(ftrs, strand)

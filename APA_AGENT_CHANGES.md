@@ -33,7 +33,13 @@
 
 **等效性：**2026-12-13 用 Ovary `ovary1` 的 chr21 mapping 结果和解包参考的 chr21 分片（471,942 个位点）分别运行改动前后的 `ip_filtering.R`：`chr21.readid`、`chr21_unique.reads`、`chr21_mapped.ipdb` 逐字节相同，`chr21_ipf.reads` 的 RDS `identical()` 为 TRUE。统计为 1,236 个位点映射到转录本，剔除 52,661 个负链片段，reads 由 115,843 降到 94,835；同一输入在旧的空分片下保留 115,843 条。
 
-**上游遗留、未修改：**`ip_filtering.R` 中判断待删片段的两句 `mutate(check=ifelse(...))`，第二句（负链）覆盖了第一句（正链），因此只有负链转录本会剔除 IP 片段，正链从不剔除（上面 chr21 的 `fragments_removed_plus` 为 0）。为保持与上游等效未改，统计文件中按链分列使其可见；是否修正需单独决定，修正后结果将不再与上游等效。
+**正链 IP 剔除（已修正，2026-12-15）：**上游判断待删片段的两句 `mutate(check=ifelse(...))` 中，第二句（负链）在条件不成立时返回 `F`，覆盖了第一句（正链）的结果，因此只有负链转录本会剔除 IP 片段，正链从不剔除（上面 chr21 的 `fragments_removed_plus` 为 0）。两句都用基因组坐标（`fg.start`/`fg.end` 为片段在该转录本上 reads 的最小/最大基因组坐标），判断本身对称且正确，只是写法覆盖。现改为第二句不成立时保留 `check`，两条链都会剔除；统计文件按链分列。**此后结果与上游不再等效。**
+
+## mapping_filtering.R：两处从不生效的过滤（已修正，2026-12-15）
+
+- **(a) 缺 CB/UMI 的片段**：上游 `separate(frag.id, into=c("bc","umi"))` 后按 `is.na(frag.id)` 过滤，`frag.id` 永远非空，所以这一步从不删除任何片段。现按 `bc`/`umi` 为空或缺失删除，并在 stderr 打印删除数。本项目使用 `compound_cb_ub` 并以 `-D CB:` 过滤，缺 CB/UB 的 reads 在拆分时已被丢弃，预期删除数为 0。
+- **(c) 片段读段覆盖**：注释写明「每个片段映射到的转录本必须覆盖该片段的全部 read」，上游却写成 `filter(nb.readIDs_tot != nb.readIDs_tot)`（自己与自己比较，恒为 FALSE），从不删除。现改为 `nb.readIDs_counted != nb.readIDs_tot`，并在 stderr 打印删除的「片段-转录本」对数。**此后结果与上游不再等效。**
+- `reads_mapping_and_filtering` 的命令行增加 `--label <sample>:<chr>`。这同时改变了该 process 的脚本文本，使 Nextflow `-resume` 不会复用修正前的缓存（只改 R 脚本内容不会改变任务哈希）。
 
 ## dedup_mode
 
