@@ -181,7 +181,7 @@ process reads_mapping_and_filtering {
         tuple val(sample_id), val(chr), path("${chr}.reads"), path("${sample_id}_${chr}_read_distrib.txt")
     script:
     """
-    #fork: CB/UMI-less fragment removal and the fragment read-coverage filter (c) are fixed; counts go to stderr
+    #fork: CB/UMI-less fragment removal, filter (c) (UMI kept in its majority locus) and the spliced/unspliced concordance filter are fixed; counts go to stderr
     Rscript ${baseDir}/src/mapping_filtering.R ${bed} ${exons} ${chr}.reads --label ${sample_id}:${chr}
     mv read_distance_distribution_on_transcriptomic_scope.txt ${sample_id}_${chr}_read_distrib.txt
     """

@@ -73,6 +73,7 @@ process isoform_selection_weighting{
         tuple val("${gtf.baseName}"), path("${gtf.baseName}.exons"), path("${gtf.baseName}.exons_unique"), path("${gtf.baseName}_collapsed_isoforms.txt"), optional: true
     script:
         """
-        Rscript ${baseDir}/src/gtf_processing.R ${gtf} ${merged_quants} ${dt_thr} ${de_thr} ${gtf.baseName}.exons ${gtf.baseName}.exons_unique
+        #fork: isoform collapsing visits exon 1 first on both strands and only collapses isoforms that match at every exon of the window
+        Rscript ${baseDir}/src/gtf_processing.R ${gtf} ${merged_quants} ${dt_thr} ${de_thr} ${gtf.baseName}.exons ${gtf.baseName}.exons_unique --label ${gtf.baseName}
         """
 }

@@ -12,13 +12,18 @@
 | `src/merge_DGE_PRED.R`、`src/APAtoseurat.R`、`workflows/isoform_quantification.nf` | DGE 改为稀疏矩阵，避免 `pivot_wider` 在大数据上整数溢出（见下）；`dge_generation` 的 `publishDir` 用 `saveAs` 把 `*_APADGE_discarded.tsv` 发布到 `<outputDir>/dge_discarded/`，其余输出仍在 `<outputDir>/` |
 | `nextflow.config` | 资源设置改为作者机器的值：`params.cpus = 40`、`params.memory = 350.GB`、`time = '2000h'`、`small_rec` 的 `maxRetries = 1`（上游为 16 / 40 GB / 4h / 3）；新增 `ip_allow_empty_chr = ''` |
 | `main.nf`、`workflows/reads_processing.nf`、`src/ip_filtering.R` | 内部引物（IP）参考出错时显式报错，不再静默跳过过滤；`ip_filtering` 新增第 7 个输出 `<chr>_ipf.stats.tsv`（见下） |
+| `src/ip_filtering.R` | 正链转录本的 IP 片段从不剔除（被负链判断覆盖），已修正（见下） |
+| `src/mapping_filtering.R`、`workflows/reads_processing.nf` | 三处从不生效的过滤改为生效；片段读段覆盖过滤 (c) 之前，reads 落在多个不相连位点的 UMI 只保留 read 最多的位点（见下） |
+| `src/gtf_processing.R`、`workflows/annotation_preprocessing.nf` | isoform 合并：两条链都从外显子 1 开始比较，只合并窗口内每个外显子都一致的 isoform（见下） |
 
 ## 测试
 
 - `Rscript tests/check_sparse_dge.R`：将稀疏 DGE 与上游 `3c31ffc` 的稠密脚本逐值对照，覆盖 EM-discarded、NaN/Inf、重复、空输入及 140000×16600 大矩阵。需要 Seurat、data.table、Matrix、argparse 等 R 包，且克隆中须有 `3c31ffc` 历史对象。
 - `python3 tests/check_dedup_tagger.py`：用合成 BAM 检查 tagger 和 samtools markdup；PATH 中需要 samtools，bam2bed 可选。
-- `Rscript tests/check_ip_filtering.R`：用合成 reads 检查 `ip_filtering.R`：空参考报错、显式放行、负链正例剔除、阈值负例、格式错误报错，以及统计文件。
+- `Rscript tests/check_ip_filtering.R`：用合成 reads 检查 `ip_filtering.R`：空参考报错、显式放行、正负链正例剔除、阈值负例、格式错误报错，以及统计文件。
 - `NEXTFLOW=<nextflow> bash tests/check_ip_reference.sh`：检查 `main.nf` 对 tar.gz / gz / 列数不对 / 不存在的 `--ipdb` 直接报错，以及 `ip_splitting` 空分片报错与 `--ip_allow_empty_chr` 放行（驱动脚本 `tests/check_ip_splitting.nf`）。
+- `Rscript tests/check_mapping_filtering.R [脚本路径]`：用合成 reads 检查 `mapping_filtering.R`：缺 UMI 的片段被删除；reads 落在两个不相连基因上的 UMI 保留 read 多的基因、平局删除；重叠基因中不能覆盖片段全部 read 的转录本被删除；stderr 计数。
+- `Rscript tests/check_gtf_processing.R [脚本路径]`：用合成注释检查 `gtf_processing.R` 两条链的 isoform 合并：3' 外显子剪接位点不同不合并、3' 端相差不超过 `de_threshold` 合并、只有每个外显子都一致的 isoform 才合并。
 
 ## 内部引物（IP）参考：显式报错
 
@@ -35,11 +40,24 @@
 
 **正链 IP 剔除（已修正，2026-12-15）：**上游判断待删片段的两句 `mutate(check=ifelse(...))` 中，第二句（负链）在条件不成立时返回 `F`，覆盖了第一句（正链）的结果，因此只有负链转录本会剔除 IP 片段，正链从不剔除（上面 chr21 的 `fragments_removed_plus` 为 0）。两句都用基因组坐标（`fg.start`/`fg.end` 为片段在该转录本上 reads 的最小/最大基因组坐标），判断本身对称且正确，只是写法覆盖。现改为第二句不成立时保留 `check`，两条链都会剔除；统计文件按链分列。**此后结果与上游不再等效。**
 
-## mapping_filtering.R：两处从不生效的过滤（已修正，2026-12-15）
+## mapping_filtering.R：三处从不生效的过滤（已修正，2026-12-15）
 
 - **(a) 缺 CB/UMI 的片段**：上游 `separate(frag.id, into=c("bc","umi"))` 后按 `is.na(frag.id)` 过滤，`frag.id` 永远非空，所以这一步从不删除任何片段。现按 `bc`/`umi` 为空或缺失删除，并在 stderr 打印删除数。本项目使用 `compound_cb_ub` 并以 `-D CB:` 过滤，缺 CB/UB 的 reads 在拆分时已被丢弃，预期删除数为 0。
-- **(c) 片段读段覆盖**：注释写明「每个片段映射到的转录本必须覆盖该片段的全部 read」，上游却写成 `filter(nb.readIDs_tot != nb.readIDs_tot)`（自己与自己比较，恒为 FALSE），从不删除。现改为 `nb.readIDs_counted != nb.readIDs_tot`，并在 stderr 打印删除的「片段-转录本」对数。**此后结果与上游不再等效。**
+- **(c) 片段读段覆盖**：注释写明「每个片段映射到的转录本必须覆盖该片段的全部 read」，上游却写成 `filter(nb.readIDs_tot != nb.readIDs_tot)`（自己与自己比较，恒为 FALSE），从不删除。现改为 `nb.readIDs_counted != nb.readIDs_tot`，并在 stderr 打印删除的「片段-转录本」对数。
+- **(c) 的统计范围**：上游按 `frag.id`（CB::UMI）在整条染色体上统计 read 数。一个 UMI 的 reads 落在多个互不相连的基因上时（两个基因共享该片段的某条 read 才算相连），每个基因的转录本都覆盖不全，整个片段被删除。HRR568828 chr21 中这样的片段有 292 个，其中 GATD3/GATD3B 139 个、U2AF1 与其重复拷贝 45 个、SIK1/SIK1B 41 个。按 10 nt UMI 和每个细胞的分子数估算，GATD3 与 GATD3B 随机共用 UMI 的期望只有 0.0003 次，所以这些主要是同一个分子的 reads 被比对到两个旁系同源拷贝，真正的 UMI 碰撞（如 SOD1+TFF3）只有少数。现在先把共享 read 的基因连成一个位点，跨多个位点的片段只保留 read 最多的位点（与 Cell Ranger 把 UMI 计给 read 最多的基因一致），平局时删除整个片段，再在位点内做 (c)。若改为每个基因各自统计，这些旁系同源分子会在两个基因各计一次。
+- **spliced/unspliced 一致性**：上游 `!(ftrs %in% trs.todel)` 中的 `trs.todel` 是数据框，只有恰好一行时才可能匹配，因此这一步从不删除。现改用其 `ftrs` 列，并在 stderr 打印删除数。修正 (c) 之后，这一步能删除的对已经被 (c) 或剪接检查删除，预期为 0（chr21 实测为 0），保留它是为了与注释一致。
+- 实测（HRR568828 chr21，与 `87d793b` 对比，输入相同）：(c) 删除 266/88,472 对（`87d793b` 为 1,227/89,249）；跨位点片段 292 个，保留 175 个、平局删除 117 个；「片段-转录本」对由 78,984 增至 79,164，只增不减；readID 由 50,469 增至 52,786。**此后结果与上游不再等效。**
 - `reads_mapping_and_filtering` 的命令行增加 `--label <sample>:<chr>`。这同时改变了该 process 的脚本文本，使 Nextflow `-resume` 不会复用修正前的缓存（只改 R 脚本内容不会改变任务哈希）。
+
+## gtf_processing.R：isoform 合并（已修正，2026-12-15）
+
+`collapseIsoforms` 把 3' 端窗口（`dt_threshold`，默认 600 nt）内外显子结构相同、3' 端相差不超过 `de_threshold`（默认 30 nt）的 isoform 合并，只保留 bulk TPM 最高的一个；被合并的 isoform 从注释中删除，其 reads 计给保留的 isoform。上游有三处问题：
+
+- **正链遍历顺序**：外显子按 `unique(curr$exon_number)` 遍历，顺序随基因组坐标。负链从外显子 1（3' 端）开始，正链却从最 5' 的外显子开始，第一步就记录了合并组，之后外显子 1 不一致时的 `break` 已来不及。现用 `sort()`，两条链都从外显子 1 开始。
+- **边界对齐被覆盖**：非首个外显子先在 `current.2` 中对齐窗口截断处的边界，下一句却从 `current` 重新分组，对齐结果被丢弃。现从 `current.2` 分组。
+- **没有逐外显子的一致性**：每个外显子都对整个簇重新分组，只要簇内任意两个 isoform 在该外显子一致就继续，最后只按窗口内最 5' 的外显子记录合并组，所以中间外显子不同（另一个剪接位点或另一个外显子）的 isoform 也会被合并。现用 `key` 记录每个 isoform 到目前为止所在的组，只有之前每个外显子都同组的 isoform 才继续比较。只修正第二点而不修正这一点时，新增的 28 个合并组全部属于这种结构不同的合并。
+- 实测（11-26 运行的 `merge_quants.txt` 与 25 条染色体的注释；「不一致」指窗口内除外显子 1 的 3' 端和最 5' 外显子的 5' 端外，有外显子边界不同）：上游合并组正链 9,662 个（不一致 1,102）、负链 8,364 个（不一致 450）；只修正遍历顺序后正链 9,117（557）、负链 8,364（450）；三处都修正后正链 8,822、负链 8,118，均无不一致，被删除的正是之前 1,007 个不一致组，新增的 466 个是从中拆出的一致子组。**此后结果与上游不再等效。**
+- `isoform_selection_weighting` 的命令行增加 `--label <chr>`（stderr 打印合并组数），同时使 `-resume` 不复用修正前的缓存。
 
 ## dedup_mode
 

@@ -19,6 +19,8 @@ parser$add_argument('DIST_TR', type="character", help='transcriptomic distance r
 parser$add_argument('DIST_TR_EXON', type="character", help='transcripts inter distance threshold')
 parser$add_argument('OUTPUT', type="character", help='path of output gtf file')
 parser$add_argument('OUTPUT_UNIQUE', type="character", help='path of output gtf file unique isoform')
+# fork addition
+parser$add_argument('--label', type="character", default='', help='label for log messages, e.g. chromosome')
 args = parser$parse_args()
 
 
@@ -63,8 +65,15 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
   for(trs in simIsoforms){
     curr = dplyr::filter(x, transcript_name %in% trs)
     max_exon = max(curr$exon_number)
-    for(ind in unique(curr$exon_number)){
-      current = curr %>% dplyr::filter(exon_number==ind)
+    # fork: `key` is the group a transcript has belonged to so far and `alive` the transcripts still grouped
+    # with another one. Upstream regrouped every transcript of the cluster at each exon, so isoforms that differ
+    # at an inner exon were still collapsed when they matched at the last exon of the window.
+    curr = dplyr::mutate(curr, key = "")
+    alive = trs
+    # fork: visit exons 3'->5' (exon 1 first) on both strands. Upstream used unique() in genomic order, which on
+    # '+' starts at the 5'-most exon, records the group there and never checks exon 1 (over-collapsing)
+    for(ind in sort(unique(curr$exon_number))){
+      current = curr %>% dplyr::filter(exon_number==ind, transcript_name %in% alive)
       #in last exons
       if(ind==1){
         if(strand=="-"){
@@ -82,24 +91,32 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
         }
         #breaking rule
         if(nrow(current.2)==0){break}
+        # fork: only transcripts grouped at this exon go on, each keeping its group as key
+        alive = current.2$transcript_name
+        curr = dplyr::mutate(curr, key = current.2$collapsed[match(transcript_name, current.2$transcript_name)])
         if(ind == max(curr$exon_number)){
           collapsed = rbind(collapsed, distinct(current.2, collapsed))
         }
       }else{
         if(strand=="-"){
           if(ind==max_exon){current = dplyr::mutate(current, end=max(end))}
-          current.2 = group_by(current,clusters,start) %>%
+          current.2 = group_by(current,key,clusters,start) %>%
             mutate(end= ifelse(n()>1 & endR==distance_transcriptome-1,max(end),end)) %>% ungroup()
         }else{
           if(ind==max_exon){current = dplyr::mutate(current, start=min(start))}
-          current.2 = group_by(current,clusters,end) %>%
+          current.2 = group_by(current,key,clusters,end) %>%
             mutate(start= ifelse(n()>1 & endR==distance_transcriptome-1,min(start),start)) %>% ungroup()
         }
-        current.2 = group_by(current,start,end) %>%
+        # fork: group the boundary-harmonised exons within the group so far; upstream regrouped `current`,
+        # discarding the harmonisation above, and ignored the earlier exons
+        current.2 = group_by(current.2,key,start,end) %>%
           mutate(collapsed=NA, collapsed = paste(transcript_name, collapse="_"), nCollapsed = n_distinct(transcript_name)) %>%
           dplyr::filter(nCollapsed!=1) %>% ungroup()
         #breaking rule
         if(nrow(current.2)==0){break}
+        # fork: only transcripts grouped at this exon go on, each keeping its group as key
+        alive = current.2$transcript_name
+        curr = dplyr::mutate(curr, key = current.2$collapsed[match(transcript_name, current.2$transcript_name)])
         if(ind == max(curr$exon_number)){
           collapsed = rbind(collapsed, distinct(current.2, collapsed))
         }
@@ -169,6 +186,7 @@ if(nrow(qf)==0){
     group_by(gene_name) %>%  
     group_modify(~{collapseIsoforms(.x, DT_THRESHOLD, DT_EX_THRESHOLD)}) %>% 
     ungroup() ; collapseds.tab
+  message("gtf_processing[", args$label, "]: collapsed isoform groups: ", nrow(collapseds.tab))
 
 
   #. Format collapsed table

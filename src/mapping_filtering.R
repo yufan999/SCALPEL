@@ -79,8 +79,32 @@ reads = reads %>%
   dplyr::filter(!(ftrs %in% trs.todel))
 
 #c. For each fragment, check if the mapped transcripts intersect all the associated read ids
+# fork: a locus is a set of genes linked to each other by a shared read of the fragment. A fragment (CB::UMI)
+# with reads in several unlinked loci is kept only in the locus holding most of its reads, as Cell Ranger assigns
+# a UMI to one gene, and dropped on a tie. These are mostly one molecule's reads split between paralogs
+# (e.g. GATD3/GATD3B) plus a few UMI collisions; upstream counted the reads over the whole chromosome, which
+# removed every such fragment. Within the locus a transcript must still explain every read of the fragment.
+frag_gene = data.table::as.data.table(as.data.frame(dplyr::distinct(reads, frag.id, readID, gene_name)))
+frag_gene[, locus := gene_name]
+repeat {
+  frag_gene[, read_locus := min(locus), by = .(frag.id, readID)]
+  frag_gene[, new_locus := min(read_locus), by = .(frag.id, gene_name)]
+  if (all(frag_gene$new_locus == frag_gene$locus)) break
+  frag_gene[, locus := new_locus]
+}
+locus_reads = frag_gene[, .(n_reads = data.table::uniqueN(readID)), by = .(frag.id, locus)]
+locus_reads[, `:=`(n_loci = .N, is_top = n_reads == max(n_reads)), by = frag.id]
+locus_reads[, n_top := sum(is_top), by = frag.id]
+n_multi = locus_reads[n_loci > 1, data.table::uniqueN(frag.id)]
+n_tie = locus_reads[n_loci > 1 & n_top > 1, data.table::uniqueN(frag.id)]
+keep_locus = locus_reads[is_top & n_top == 1, .(frag.id, locus)]
+frag_gene = unique(frag_gene[, .(frag.id, gene_name, locus)])[keep_locus, on = .(frag.id, locus), nomatch = NULL]
+reads = dplyr::inner_join(reads, as.data.frame(frag_gene), by = c("frag.id", "gene_name"))
+rm(frag_gene, locus_reads, keep_locus)
+message("mapping_filtering[", args$label, "]: fragments with reads in several unlinked loci: ", n_multi,
+        " (kept in the majority locus: ", n_multi - n_tie, ", dropped on a tie: ", n_tie, ")")
 trs.todel = (reads %>%
-  group_by(frag.id) %>%
+  group_by(frag.id, locus) %>%
   mutate(nb.readIDs_tot = n_distinct(readID)) %>%
   group_by(frag.id,transcript_name) %>%
   dplyr::reframe(nb.readIDs_counted = n_distinct(readID), nb.readIDs_tot,ftrs) %>%
@@ -127,11 +151,15 @@ unspliceds = dplyr::filter(unspliceds, !(ftrs %in% trs.todel))
 
 #---- concordance unspliced/spliced fragments
 #(? is there spliced reads of a fragment not associated to the same transcript in spliced/unspliced ?)
+# fork: upstream matched ftrs against the data frame trs.todel, which only matches when it has exactly one row,
+# so this filter did nothing; use its ftrs column
 tmp = distinct(spliceds, frag.id, transcript_name, ftrs)
-trs.todel = dplyr::filter(unspliceds, frag.id %in% tmp$frag.id) %>%
+trs.todel = (dplyr::filter(unspliceds, frag.id %in% tmp$frag.id) %>%
   dplyr::filter(!(ftrs %in% tmp$ftrs)) %>%
-  distinct(ftrs)
+  distinct(ftrs))$ftrs
 unspliceds = dplyr::filter(unspliceds, !(ftrs %in% trs.todel))
+message("mapping_filtering[", args$label, "]: spliced/unspliced concordance removed ", length(trs.todel),
+        " fragment-transcript pairs")
 
 #--- Merging unspliceds and spliceds
 reads = rbind(spliceds, unspliceds) %>%
@@ -162,7 +190,7 @@ data.table::fwrite(tmp, file="read_distance_distribution_on_transcriptomic_scope
 
 #Writing
 reads %>%
-  dplyr::select(!c(collapsed,nb.splices,collapsed)) %>%
+  dplyr::select(!c(collapsed,nb.splices,locus)) %>%
   dplyr::distinct() %>%
   dplyr::group_by(transcript_name, frag.id) %>%
   dplyr::mutate(fg.start = min(start.rd), fg.end=max(end.rd)) %>%
