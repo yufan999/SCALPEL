@@ -49,16 +49,30 @@ gtf = rbind(
   # GL '-': mirror of GK
   ex("GL", "-", "TL1", c(71001, 71601), c(71200, 71700)),
   ex("GL", "-", "TL2", c(71001, 71601), c(71200, 71690)),
-  ex("GL", "-", "TL3", c(71001, 71601, 71901), c(71200, 71700, 72000))
+  ex("GL", "-", "TL3", c(71001, 71601, 71901), c(71200, 71700, 72000)),
+  # GN '-': TN1 is clipped at the window inside exon 2, TN2 ends there on its own (both end at exon 2 and match);
+  # TN3 continues and its exon 2 ends past TN1's cut. TN1/TN2 are collapsed, TN3 is not
+  ex("GN", "-", "TN1", c(81001, 81501), c(81200, 82500)),
+  ex("GN", "-", "TN2", c(81001, 81501), c(81200, 81892)),
+  ex("GN", "-", "TN3", c(81011, 81501, 81990), c(81200, 81905, 81994)),
+  # GO '+': mirror of GN
+  ex("GO", "+", "TO1", c(91500, 92801), c(92500, 93000)),
+  ex("GO", "+", "TO2", c(92109, 92801), c(92500, 93000)),
+  ex("GO", "+", "TO3", c(91990, 92096, 92801), c(91994, 92500, 92990)),
+  # GS '+': TS1/TS2 have a single exon in the window (both clipped), TS3 has two. TS1/TS2 are collapsed at exon 1
+  ex("GS", "+", "TS1", 101001, 102000),
+  ex("GS", "+", "TS2", 101201, 102000),
+  ex("GS", "+", "TS3", c(101001, 101801), c(101100, 102000))
 )
 write.table(gtf, "chr21.gtf", sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
 qf = data.frame(gene_name = c("GP", "GP", "GM", "GM", "GC", "GC", "GD", "GD", rep("GI", 4), rep("GJ", 4),
-                              rep("GK", 3), rep("GL", 3)),
+                              rep("GK", 3), rep("GL", 3), rep("GN", 3), rep("GO", 3), rep("GS", 3)),
                 transcript_name = c("TP1", "TP2", "TM1", "TM2", "TC1", "TC2", "TD1", "TD2",
                                     "TI1", "TI2", "TI3", "TI4", "TJ1", "TJ2", "TJ3", "TJ4",
-                                    "TK1", "TK2", "TK3", "TL1", "TL2", "TL3"),
+                                    "TK1", "TK2", "TK3", "TL1", "TL2", "TL3",
+                                    "TN1", "TN2", "TN3", "TO1", "TO2", "TO3", "TS1", "TS2", "TS3"),
                 bulk_TPMperc = c(60, 40, 60, 40, 60, 40, 60, 40, 30, 30, 25, 15, 30, 30, 25, 15,
-                                 50, 30, 20, 50, 30, 20))
+                                 50, 30, 20, 50, 30, 20, 50, 30, 20, 50, 30, 20, 50, 30, 20))
 write.table(qf, "merge_quants.txt", sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
 
 rscript = file.path(R.home("bin"), "Rscript")
@@ -90,13 +104,17 @@ check("'+' only isoforms matching at every exon are collapsed", "TI3_TI4" %in% g
 check("'-' only isoforms matching at every exon are collapsed", "TJ3_TJ4" %in% groups && sum(coll$gene_name == "GJ") == 1)
 check("'+' matching isoforms shorter than another cluster member are collapsed", "TK1_TK2" %in% groups && sum(coll$gene_name == "GK") == 1)
 check("'-' matching isoforms shorter than another cluster member are collapsed", "TL1_TL2" %in% groups && sum(coll$gene_name == "GL") == 1)
-check("exactly six collapsed groups", length(groups) == 6)
+check("'-' clipped and naturally ending exons match despite a continuing transcript", "TN1_TN2" %in% groups && sum(coll$gene_name == "GN") == 1)
+check("'+' clipped and naturally ending exons match despite a continuing transcript", "TO1_TO2" %in% groups && sum(coll$gene_name == "GO") == 1)
+check("single-exon isoforms are collapsed next to a longer isoform", "TS1_TS2" %in% groups && sum(coll$gene_name == "GS") == 1)
+check("exactly nine collapsed groups", length(groups) == 9)
 check("kept transcripts", identical(kept, sort(c("TP1", "TP2", "TM1", "TM2", "TC1", "TD1",
                                                   "TI1", "TI2", "TI3", "TJ1", "TJ2", "TJ3",
-                                                  "TK1", "TK3", "TL1", "TL3"))))
+                                                  "TK1", "TK3", "TL1", "TL3",
+                                                  "TN1", "TN3", "TO1", "TO3", "TS1", "TS3"))))
 check("collapsed '+' representative takes the farthest 3' end", max(exons$end[exons$transcript_name == "TC1"]) == 22000)
 check("collapsed '-' representative takes the farthest 3' end", min(exons$start[exons$transcript_name == "TD1"]) == 31001)
-check("log reports the collapsed group count", any(grepl("gtf_processing\\[chr21\\]: collapsed isoform groups: 6$", log)))
+check("log reports the collapsed group count", any(grepl("gtf_processing\\[chr21\\]: collapsed isoform groups: 9$", log)))
 
 setwd(owd)
 if (n_fail > 0) {

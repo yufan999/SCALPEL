@@ -23,7 +23,7 @@
 - `Rscript tests/check_ip_filtering.R`：用合成 reads 检查 `ip_filtering.R`：空参考报错、显式放行、正负链正例剔除、阈值负例、格式错误报错，以及统计文件。
 - `NEXTFLOW=<nextflow> bash tests/check_ip_reference.sh`：检查 `main.nf` 对 tar.gz / gz / 列数不对 / 不存在的 `--ipdb` 直接报错，以及 `ip_splitting` 空分片报错与 `--ip_allow_empty_chr` 放行（驱动脚本 `tests/check_ip_splitting.nf`）。
 - `Rscript tests/check_mapping_filtering.R [脚本路径]`：用合成 reads 检查 `mapping_filtering.R`：缺 UMI 的片段被删除；reads 落在两个不相连基因上的 UMI 保留 read 多的基因、平局删除；重叠基因中不能覆盖片段全部 read 的转录本被删除；stderr 计数。
-- `Rscript tests/check_gtf_processing.R [脚本路径]`：用合成注释检查 `gtf_processing.R` 两条链的 isoform 合并：3' 外显子剪接位点不同不合并、3' 端相差不超过 `de_threshold` 合并、只有每个外显子都一致的 isoform 才合并。
+- `Rscript tests/check_gtf_processing.R [脚本路径]`：用合成注释检查 `gtf_processing.R` 两条链的 isoform 合并：3' 外显子剪接位点不同不合并、3' 端相差不超过 `de_threshold` 合并、只有每个外显子都一致的 isoform 才合并、同簇有更长 isoform 时较短的一致 isoform 仍合并（含单外显子和窗口截断的情形）。
 
 ## 内部引物（IP）参考：显式报错
 
@@ -56,7 +56,7 @@
 - **正链遍历顺序**：外显子按 `unique(curr$exon_number)` 遍历，顺序随基因组坐标。负链从外显子 1（3' 端）开始，正链却从最 5' 的外显子开始，第一步就记录了合并组，之后外显子 1 不一致时的 `break` 已来不及。现用 `sort()`，两条链都从外显子 1 开始。
 - **边界对齐被覆盖**：非首个外显子先在 `current.2` 中对齐窗口截断处的边界，下一句却从 `current` 重新分组，对齐结果被丢弃。现从 `current.2` 分组。
 - **没有逐外显子的一致性**：每个外显子都对整个簇重新分组，只要簇内任意两个 isoform 在该外显子一致就继续，最后只按最 5' 的外显子记录合并组，所以中间外显子不同（另一个剪接位点或另一个外显子）的 isoform 也会被合并。现用 `key` 记录每个 isoform 到目前为止所在的组，只有之前每个外显子都同组的 isoform 才继续比较。只修正第二点而不修正这一点时，新增的 28 个合并组全部属于这种结构不同的合并。
-- **较短 isoform 的合并组不被记录**：上游只在簇内外显子最多的 isoform 的最后一个外显子处记录合并组，窗口内外显子较少、彼此完全一致的 isoform 只要同簇还有更长的 isoform 就永远不会合并（例如 chr1 的 TNFRSF4-203/209，同簇的 TNFRSF4-208 在窗口内有 5 个外显子；codex 预检发现）。现在每组在其成员共同的最后一个外显子处记录。成员最后一个外显子的 5' 边界不要求一致，与上游对簇内最后一个外显子的处理相同（窗口截断处或转录起点）。
+- **较短 isoform 的合并组不被记录**：上游只在簇内外显子最多的 isoform 的最后一个外显子处记录合并组，窗口内外显子较少、彼此完全一致的 isoform 只要同簇还有更长的 isoform 就永远不会合并（例如 chr1 的 TNFRSF4-203/209，同簇的 TNFRSF4-208 在窗口内有 5 个外显子；codex 预检发现）。现在每组在其成员共同的最后一个外显子处记录。成员最后一个外显子的 5' 边界不要求一致，与上游对簇内最后一个外显子的处理相同（窗口截断处或转录起点）。窗口截断处的边界对齐只在本外显子结束的 isoform 之间进行，否则被截断的外显子会被拉到继续延伸的 isoform 的边界，与本来一致的同伴分开；组标识改用每一步的分组编号，不再用 `_` 连接的转录本名（名字本身可能含 `_`）。这两点来自第二次 codex 预检，在本注释上结果与只修正前四处时相同。
 - 实测（11-26 运行的 `merge_quants.txt` 与 25 条染色体的注释；「不一致」指窗口内除外显子 1 的 3' 端和各 isoform 最后一个外显子的 5' 端外，有外显子边界不同）：
 
   | 版本 | 正链合并组（不一致） | 负链合并组（不一致） | 被合并的 isoform |

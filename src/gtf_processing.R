@@ -83,14 +83,16 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
           # fork: the 5' boundary of a transcript's last exon in the window is free, as upstream treats the cluster's last exon
           current = group_by(current, clusters, ends_here) %>% mutate(end = ifelse(ends_here, max(end), end)) %>% ungroup()
           current.2 = group_by(current, clusters, end, ends_here) %>%
-            mutate(collapsed = paste(transcript_name, collapse = "_"), nCollapsed = n_distinct(transcript_name)) %>%
+            mutate(collapsed = paste(transcript_name, collapse = "_"), nCollapsed = n_distinct(transcript_name),
+                   key_next = paste0(ind, ":", dplyr::cur_group_id())) %>%
             dplyr::filter(nCollapsed!=1) %>% ungroup()
         }else{
           if(ind==max_exon){current = dplyr::mutate(current, start=min(start))}
           current = mutate(current, start= ifelse(endR==distance_transcriptome-1,min(start),start))
           current = group_by(current, clusters, ends_here) %>% mutate(start = ifelse(ends_here, min(start), start)) %>% ungroup()
           current.2 = group_by(current, clusters, start, ends_here) %>%
-            mutate(collapsed = paste(transcript_name, collapse = "_"), nCollapsed = n_distinct(transcript_name)) %>%
+            mutate(collapsed = paste(transcript_name, collapse = "_"), nCollapsed = n_distinct(transcript_name),
+                   key_next = paste0(ind, ":", dplyr::cur_group_id())) %>%
             dplyr::filter(nCollapsed!=1) %>% ungroup()
         }
         #breaking rule
@@ -99,23 +101,26 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
         # key. Upstream recorded only at the cluster's last exon, so groups of shorter transcripts were never recorded
         collapsed = rbind(collapsed, distinct(dplyr::filter(current.2, ends_here), collapsed))
         alive = current.2$transcript_name[!current.2$ends_here]
-        curr = dplyr::mutate(curr, key = current.2$collapsed[match(transcript_name, current.2$transcript_name)])
+        # (the key is a group id, not the "_"-joined names, which can collide when names contain "_")
+        curr = dplyr::mutate(curr, key = current.2$key_next[match(transcript_name, current.2$transcript_name)])
       }else{
         if(strand=="-"){
           if(ind==max_exon){current = dplyr::mutate(current, end=max(end))}
           current = group_by(current, key, start, ends_here) %>% mutate(end = ifelse(ends_here, max(end), end)) %>% ungroup()
-          current.2 = group_by(current,key,clusters,start) %>%
+          # fork: also within ends_here, so a clipped exon is not moved to the end of a transcript that continues
+          current.2 = group_by(current,key,clusters,start,ends_here) %>%
             mutate(end= ifelse(n()>1 & endR==distance_transcriptome-1,max(end),end)) %>% ungroup()
         }else{
           if(ind==max_exon){current = dplyr::mutate(current, start=min(start))}
           current = group_by(current, key, end, ends_here) %>% mutate(start = ifelse(ends_here, min(start), start)) %>% ungroup()
-          current.2 = group_by(current,key,clusters,end) %>%
+          current.2 = group_by(current,key,clusters,end,ends_here) %>%
             mutate(start= ifelse(n()>1 & endR==distance_transcriptome-1,min(start),start)) %>% ungroup()
         }
         # fork: group the boundary-harmonised exons within the group so far; upstream regrouped `current`,
         # discarding the harmonisation above, and ignored the earlier exons
         current.2 = group_by(current.2,key,start,end,ends_here) %>%
-          mutate(collapsed=NA, collapsed = paste(transcript_name, collapse="_"), nCollapsed = n_distinct(transcript_name)) %>%
+          mutate(collapsed=NA, collapsed = paste(transcript_name, collapse="_"), nCollapsed = n_distinct(transcript_name),
+                 key_next = paste0(ind, ":", dplyr::cur_group_id())) %>%
           dplyr::filter(nCollapsed!=1) %>% ungroup()
         #breaking rule
         if(nrow(current.2)==0){break}
@@ -123,7 +128,8 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
         # key. Upstream recorded only at the cluster's last exon, so groups of shorter transcripts were never recorded
         collapsed = rbind(collapsed, distinct(dplyr::filter(current.2, ends_here), collapsed))
         alive = current.2$transcript_name[!current.2$ends_here]
-        curr = dplyr::mutate(curr, key = current.2$collapsed[match(transcript_name, current.2$transcript_name)])
+        # (the key is a group id, not the "_"-joined names, which can collide when names contain "_")
+        curr = dplyr::mutate(curr, key = current.2$key_next[match(transcript_name, current.2$transcript_name)])
       }
     }
   }
