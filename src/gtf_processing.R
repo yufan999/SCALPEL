@@ -45,9 +45,12 @@ groupExon_ends = function(x, distance_exon){
   res
 }
 
-collapseIsoforms = function(x, distance_transcriptome, distance_ex){
+collapseIsoforms = function(x, distance_ex){
   #function for collapsing Isoforms
   #================================
+  # fork: returns one row per member transcript of each group: group_id (<3' end cluster>:<exon>:<group number>,
+  # unique within the gene), transcript_name, and collapsed (the "_"-joined member names, for display only: names may
+  # contain "_", so it is neither split nor used to group). Upstream returned only the joined names
 
   #get isoforms with similar ends
   strand = x$strand[1]
@@ -60,7 +63,7 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
   x = suppressMessages(dplyr::left_join(x, distinct(x.tmp, transcript_name, clusters))) %>% data.table()
 
   #filter input tab
-  collapsed = data.frame(collapsed=character(0))
+  collapsed = data.frame(group_id=character(0), transcript_name=character(0), collapsed=character(0))
   #loop on similar isoforms
   for(trs in simIsoforms){
     curr = dplyr::filter(x, transcript_name %in% trs)
@@ -79,8 +82,9 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
       if(ind==1){
         if(strand=="-"){
           if(ind==max_exon){current = dplyr::mutate(current, end=max(end))}
-          current = mutate(current, end= ifelse(endR==distance_transcriptome-1,max(end),end))
-          # fork: the 5' boundary of a transcript's last exon in the window is free, as upstream treats the cluster's last exon
+          # fork: the 5' boundary of a transcript's last exon in the window is free, as upstream treats the cluster's last
+          # exon. An exon clipped at the window is always the transcript's last one, so upstream's separate alignment of
+          # clipped exons (endR==distance_transcriptome-1) is covered and was removed, here and for the inner exons
           current = group_by(current, clusters, ends_here) %>% mutate(end = ifelse(ends_here, max(end), end)) %>% ungroup()
           current.2 = group_by(current, clusters, end, ends_here) %>%
             mutate(collapsed = paste(transcript_name, collapse = "_"), nCollapsed = n_distinct(transcript_name),
@@ -88,7 +92,6 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
             dplyr::filter(nCollapsed!=1) %>% ungroup()
         }else{
           if(ind==max_exon){current = dplyr::mutate(current, start=min(start))}
-          current = mutate(current, start= ifelse(endR==distance_transcriptome-1,min(start),start))
           current = group_by(current, clusters, ends_here) %>% mutate(start = ifelse(ends_here, min(start), start)) %>% ungroup()
           current.2 = group_by(current, clusters, start, ends_here) %>%
             mutate(collapsed = paste(transcript_name, collapse = "_"), nCollapsed = n_distinct(transcript_name),
@@ -99,7 +102,8 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
         if(nrow(current.2)==0){break}
         # fork: groups whose transcripts end at this exon are recorded; the others go on, each keeping its group as
         # key. Upstream recorded only at the cluster's last exon, so groups of shorter transcripts were never recorded
-        collapsed = rbind(collapsed, distinct(dplyr::filter(current.2, ends_here), collapsed))
+        collapsed = rbind(collapsed, dplyr::filter(current.2, ends_here) %>%
+                            dplyr::transmute(group_id = paste0(clusters, ":", key_next), transcript_name, collapsed))
         alive = current.2$transcript_name[!current.2$ends_here]
         # (the key is a group id, not the "_"-joined names, which can collide when names contain "_")
         curr = dplyr::mutate(curr, key = current.2$key_next[match(transcript_name, current.2$transcript_name)])
@@ -107,18 +111,13 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
         if(strand=="-"){
           if(ind==max_exon){current = dplyr::mutate(current, end=max(end))}
           current = group_by(current, key, start, ends_here) %>% mutate(end = ifelse(ends_here, max(end), end)) %>% ungroup()
-          # fork: also within ends_here, so a clipped exon is not moved to the end of a transcript that continues
-          current.2 = group_by(current,key,clusters,start,ends_here) %>%
-            mutate(end= ifelse(n()>1 & endR==distance_transcriptome-1,max(end),end)) %>% ungroup()
         }else{
           if(ind==max_exon){current = dplyr::mutate(current, start=min(start))}
           current = group_by(current, key, end, ends_here) %>% mutate(start = ifelse(ends_here, min(start), start)) %>% ungroup()
-          current.2 = group_by(current,key,clusters,end,ends_here) %>%
-            mutate(start= ifelse(n()>1 & endR==distance_transcriptome-1,min(start),start)) %>% ungroup()
         }
-        # fork: group the boundary-harmonised exons within the group so far; upstream regrouped `current`,
-        # discarding the harmonisation above, and ignored the earlier exons
-        current.2 = group_by(current.2,key,start,end,ends_here) %>%
+        # fork: group the boundary-harmonised exons within the group so far; upstream ignored the harmonisation and
+        # the earlier exons. ends_here keeps a clipped exon apart from the exon of a transcript that continues
+        current.2 = group_by(current,key,start,end,ends_here) %>%
           mutate(collapsed=NA, collapsed = paste(transcript_name, collapse="_"), nCollapsed = n_distinct(transcript_name),
                  key_next = paste0(ind, ":", dplyr::cur_group_id())) %>%
           dplyr::filter(nCollapsed!=1) %>% ungroup()
@@ -126,14 +125,15 @@ collapseIsoforms = function(x, distance_transcriptome, distance_ex){
         if(nrow(current.2)==0){break}
         # fork: groups whose transcripts end at this exon are recorded; the others go on, each keeping its group as
         # key. Upstream recorded only at the cluster's last exon, so groups of shorter transcripts were never recorded
-        collapsed = rbind(collapsed, distinct(dplyr::filter(current.2, ends_here), collapsed))
+        collapsed = rbind(collapsed, dplyr::filter(current.2, ends_here) %>%
+                            dplyr::transmute(group_id = paste0(clusters, ":", key_next), transcript_name, collapsed))
         alive = current.2$transcript_name[!current.2$ends_here]
         # (the key is a group id, not the "_"-joined names, which can collide when names contain "_")
         curr = dplyr::mutate(curr, key = current.2$key_next[match(transcript_name, current.2$transcript_name)])
       }
     }
   }
-  return(stats::na.omit(collapsed))
+  return(collapsed)
 }
 
 
@@ -194,29 +194,37 @@ if(nrow(qf)==0){
   #. Identification of similar isoforms
   collapseds.tab = gtf %>%
     group_by(gene_name) %>%  
-    group_modify(~{collapseIsoforms(.x, DT_THRESHOLD, DT_EX_THRESHOLD)}) %>% 
+    group_modify(~{collapseIsoforms(.x, DT_EX_THRESHOLD)}) %>%
     ungroup() ; collapseds.tab
-  message("gtf_processing[", args$label, "]: collapsed isoform groups: ", nrow(collapseds.tab))
+  message("gtf_processing[", args$label, "]: collapsed isoform groups: ",
+          nrow(distinct(collapseds.tab, gene_name, group_id)))
 
 
   #. Format collapsed table
-  gtf = left_join(gtf, collapseds.tab %>% mutate(collapseds=collapsed) %>% tidyr::separate_longer_delim(collapsed, delim="_") %>% dplyr::rename(transcript_name=collapsed, collapsed=collapseds) %>% distinct()) %>%
-    dplyr::mutate(collapsed = ifelse(is.na(collapsed),"none",collapsed))
+  # fork: joined on the member transcripts; upstream split the joined names at "_", which lost names containing "_".
+  # A transcript in two groups is an error. Each transcript outside any group gets a group_id of its own
+  gtf = left_join(gtf, collapseds.tab, by = c("gene_name", "transcript_name"), relationship = "many-to-one") %>%
+    dplyr::mutate(collapsed = ifelse(is.na(group_id),"none",collapsed),
+                  group_id = ifelse(is.na(group_id),paste0("none:", transcript_name),group_id))
 
   #writing
-  distinct(gtf, gene_name, collapsed) %>% 
+  # fork: one line per group, also when two groups of a gene have the same joined names
+  distinct(gtf, gene_name, group_id, collapsed) %>%
     dplyr::filter(collapsed!="none") %>% 
-    dplyr::distinct() %>% 
+    dplyr::select(gene_name, collapsed) %>%
     data.table::fwrite(file = paste0(gtf$seqnames[1],"_collapsed_isoforms.txt"), sep="\t", col.names = F, row.names = F)
 
   #. Collapsing similar transcripts
+  # fork: grouped by (gene_name, group_id); upstream grouped by the joined names
   gtf = left_join(gtf, qf) %>% 
-    group_by(collapsed) %>%
+    group_by(gene_name, group_id) %>%
     dplyr::mutate(check=ifelse(collapsed!="none",max(bulk_TPMperc),bulk_TPMperc), 
       end=ifelse(strand=="+" & collapsed!="none" & exon_number==1,max(end),end), 
       start=ifelse(strand=="-" & collapsed!="none" & exon_number==1,min(start),start)) %>% 
+    # upstream behaviour, kept on purpose: when members tie at the group's maximum (e.g. all 0), every tied
+    # transcript is kept, so the group is not reduced to one isoform
     dplyr::filter(bulk_TPMperc==check) %>% 
-    group_by(collapsed) %>%
+    group_by(gene_name, group_id) %>%
     dplyr::mutate(endR=ifelse(collapsed!="none" & exon_number==max(exon_number), (startR + (end-start)) - 1, endR)) %>% 
     ungroup() %>% 
     distinct(seqnames,start,end,startR,endR,strand,gene_name,transcript_name,exon_number,bulk_TPMperc,collapsed)
