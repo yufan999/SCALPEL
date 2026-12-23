@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """SAM stdin -> stdout with temporary XU=CB+UB; keep cells distinct at dedup."""
+import argparse
 import json
 import sys
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--stats', help='write "<tagged> <skipped>" record counts to this file, for the caller to check')
+    args = parser.parse_args()
     kept = skipped = 0
     for line in sys.stdin:
         if line.startswith('@'):
@@ -20,6 +24,9 @@ def main():
         sys.stdout.write('\t'.join(fields) + '\n')
         kept += 1
     print(json.dumps({'CB_UB_tagged_reads': kept, 'reads_without_CB_or_UB': skipped}), file=sys.stderr)
+    if args.stats:
+        with open(args.stats, 'w') as fh:
+            fh.write(f'{kept}\t{skipped}\n')
 
 
 if __name__ == '__main__':

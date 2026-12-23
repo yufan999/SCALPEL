@@ -80,6 +80,19 @@ check(d$status == 0 && !is.null(d$stats) && d$stats$ip_sites_mapped == 0 && d$st
 e = run("bad", ip_bad)
 check(e$status != 0 && grepl("is not <chr>", e$log), "bad strand column stops with an error")
 
+# F. no read left: r1 and r3 (5' of the IP sites) only
+reads_rds = file.path(tmp, "removed.reads"); saveRDS(dplyr::filter(reads, readID %in% c("r1", "r3")), reads_rds)
+f = run("none_left_strict", ip_ok)
+check(f$status != 0 && grepl("no read left after internal priming filtering", f$log), "no read left stops with an error")
+g = run("none_left_allowed", ip_ok, extra = "--allow_empty_reads")
+check(g$status == 0 && !is.null(g$stats) && g$stats$reads_out == 0 && grepl("allowed by --allow_empty_chr", g$log),
+      "no read left passes with --allow_empty_reads")
+reads_rds = file.path(tmp, "none.reads"); saveRDS(reads[0, ], reads_rds)
+h = run("none_in_strict", ip_ok)
+check(h$status != 0 && grepl("no read before internal priming filtering", h$log), "no input read stops with an error")
+h2 = run("none_in_allowed", ip_ok, extra = "--allow_empty_reads")
+check(h2$status == 0, "no input read passes with --allow_empty_reads")
+
 unlink(tmp, recursive = TRUE)
 if (fails > 0) { cat(fails, "check(s) failed\n"); quit(status = 1) }
 cat("all ip_filtering checks passed\n")

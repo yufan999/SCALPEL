@@ -5,6 +5,11 @@ Loading of ANNOTATION data & preprocessing
 ==========================================
 */
 
+include { src_version; chr_listed } from './fork_helpers.nf'
+
+SRC_QUANTIFICATION_PROCESSING = src_version(['quantification_processing.R'])
+SRC_GTF_PROCESSING = src_version(['gtf_processing.R'])
+
 process salmon_transcriptome_indexing {
     publishDir "${params.outputDir}/Runfiles/annotation_processing/salmon_bulk_quantification", overwrite: true
     cache true
@@ -53,6 +58,7 @@ process tpm_counts_average{
         tuple file("merge_quants.txt"), file("*.gtf")
     script:
         """
+        #src: ${SRC_QUANTIFICATION_PROCESSING}
         Rscript ${baseDir}/src/quantification_processing.R ${gtf_annotation_reference} merge_quants.txt
         gawk '{print>\$1".gtf"}' reduced_annotation.tsv
         """
@@ -72,8 +78,10 @@ process isoform_selection_weighting{
     output:
         tuple val("${gtf.baseName}"), path("${gtf.baseName}.exons"), path("${gtf.baseName}.exons_unique"), path("${gtf.baseName}_collapsed_isoforms.txt"), optional: true
     script:
+        def allow_flag = chr_listed(params.allow_empty_chr, gtf.baseName) ? "--allow_empty" : ""
         """
+        #src: ${SRC_GTF_PROCESSING}
         #fork: isoform collapsing visits exon 1 first on both strands and only collapses isoforms that match at every exon of the window
-        Rscript ${baseDir}/src/gtf_processing.R ${gtf} ${merged_quants} ${dt_thr} ${de_thr} ${gtf.baseName}.exons ${gtf.baseName}.exons_unique --label ${gtf.baseName}
+        Rscript ${baseDir}/src/gtf_processing.R ${gtf} ${merged_quants} ${dt_thr} ${de_thr} ${gtf.baseName}.exons ${gtf.baseName}.exons_unique --label ${gtf.baseName} ${allow_flag}
         """
 }

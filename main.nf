@@ -39,6 +39,7 @@ if( params.help )
         - transcriptomic end distance threshold [--de_threshold] (optional, default 30bp): ${params.de_threshold}
         - minimal distance of internal priming sites (IP) from isoform 3'ends [--ip_threshold] (optional, 60nuc): ${params.ip_threshold}
         - chromosomes allowed to have no IP sites in --ipdb, comma-separated [--ip_allow_empty_chr] (optional, default none; any other empty chromosome stops the run): ${params.ip_allow_empty_chr}
+        - chromosomes allowed to have no reads in a sample or no quantified isoform, comma-separated [--allow_empty_chr] (optional, default none; any other empty chromosome stops the run): ${params.allow_empty_chr}
         - gene fraction abundance threshold [--gene_fraction] (optional, default '98%'): ${params.gene_fraction}
         - binsize threshold for transcriptomic distance based probability [--binsize] (optional, default '20): ${params.binsize}
         - output directory for the Nextflow workflow [--outputDir] (optional, default './results'): ${params.outputDir}
@@ -118,6 +119,7 @@ log.info """\
         - transcriptomic end distance threshold [--de_threshold] (optional, default 30bp): ${params.de_threshold}
         - minimal distance of internal priming sites (IP) from isoform 3'ends [--ip_threshold] (optional, 60nuc): ${params.ip_threshold}
         - chromosomes allowed to have no IP sites in --ipdb, comma-separated [--ip_allow_empty_chr] (optional, default none; any other empty chromosome stops the run): ${params.ip_allow_empty_chr}
+        - chromosomes allowed to have no reads in a sample or no quantified isoform, comma-separated [--allow_empty_chr] (optional, default none; any other empty chromosome stops the run): ${params.allow_empty_chr}
         - gene fraction abundance threshold [--gene_fraction] (optional, default '98%'): ${params.gene_fraction}
         - binsize threshold for transcriptomic distance based probability [--binsize] (optional, default '20): ${params.binsize}
         - output directory for the Nextflow workflow [--outputDir] (optional, default './results'): ${params.outputDir}
