@@ -28,6 +28,7 @@
 - `Rscript tests/check_gtf_processing.R [脚本路径]`：用合成注释检查 `gtf_processing.R` 两条链的 isoform 合并：3' 外显子剪接位点不同不合并、3' 端相差不超过 `de_threshold` 合并、只有每个外显子都一致的 isoform 才合并、同簇有更长 isoform 时较短的一致 isoform 仍合并（含单外显子和窗口截断的情形）；转录本名含 `_` 时仍合并、同一基因两组的拼接名相同（`{TV1_TV2, TV3}` 与 `{TV1, TV2_TV3}`）或在两个 3' 端簇的同一外显子处结束时不串组，日志组数与 `*_collapsed_isoforms.txt` 行数一致；组内部分成员无定量、全部无定量；整条染色体无定量时报错或显式放行。
 - `NEXTFLOW=<nextflow> bash tests/check_bam_splitting.sh [仓库根目录]`：用合成的 CellRanger 输出经 Nextflow 运行 `read_10x`、`bam_splitting`、`bedfile_conversion`（驱动脚本 `tests/check_bam_splitting.nf`）：不重建索引、缺 `.bai` 报错、空染色体报错与放行、BAM 损坏 / tagger 中途崩溃 / tagger 丢记录 / bam2bed 失败或截断时报错、Drop-seq 每个样本只建一次索引、改 `src/` 脚本后 `-resume` 重算。PATH 中需要 samtools、bam2bed、gawk、python 和带 Seurat 的 Rscript。
 - `python3 tests/check_src_version.py`：静态检查每个调用 `src/` 脚本的 process 都带有该脚本的版本令牌。
+- `Rscript tests/check_merge_and_writecells.R`：检查 `merge_and_writecells.R`：正常合并（每个条形码一个 `.cell`、行数守恒）；没有 `*_frag.reads`、目录里已有 `.cell`、gawk 以非零状态退出（含只有其中一个文件失败）、`.cell` 总行数与输入不符、输入有无条形码的行时都报错退出。需要 gawk 和带 argparse、dplyr、data.table 的 Rscript。
 
 ## 内部引物（IP）参考：显式报错
 
@@ -127,6 +128,12 @@ Nextflow 以 `bash -ue` 运行任务，没有 `pipefail`，管道前段失败时
 - tagger（`compound_cb_ub`）：要求「写入标签数 + 跳过数 = 输入 BAM 记录数」且「写入标签数 = 输出 BAM 记录数」，否则报错。
 - `bedfile_conversion`：`bam2bed` 内部读取 BAM 失败时仍返回 0（实测截断或损坏的 BAM 只输出 2,735/4,000 条且退出码为 0），`pipefail` 对它无效。`bam2bed --do-not-sort` 保持 read 顺序，因此另外检查 BED 的最后一条 read 就是 BAM 的最后一条。
 - 没有改的管道：`ip_splitting` 中判断 gzip 的 `head -c 2 | od | tr`，它只读两个字节，读取失败时随后的 `gawk` 会对同一文件报错。其余 process 没有管道。没有全局设置 `process.shell`，以免影响未检查的脚本。
+
+## cells_splitting：gawk 失败不再被忽略（2026-12-24）
+
+`merge_and_writecells.R` 用 `gawk '{print >> $1".cell"}'` 把各染色体的 `*_frag.reads` 按条形码拆成 `<条形码>.cell`，原来对每次 `system()` 的返回值不做任何检查。写盘失败（磁盘满、gawk 被杀、PATH 中没有 gawk）时任务仍然成功，后面的 `em_algorithm` 只处理已经存在的 `.cell`，缺的细胞悄悄少了。实测原脚本在 gawk 返回 3 时退出码为 0。
+
+现在以下情况都报错退出：没有 `*_frag.reads` 输入；目录里已有 `.cell`（合并是追加写，旧文件会让行重复）；任一次 gawk 的退出状态不为 0（报错信息列出失败的文件）；输入里有第一列为空的行（会写进隐藏文件 `.cell`，Nextflow 的输出模式 `*.cell` 收不到它）；`.cell` 文件的总行数与输入的总行数不一致。脚本先 `setwd` 到传入的目录，因为 gawk 写进当前目录；Nextflow 传入的就是 `.`，行为不变。
 
 ## 缓存：src/ 脚本的版本令牌（2026-12-23）
 
