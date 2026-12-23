@@ -14,7 +14,7 @@
 | `main.nf`、`workflows/reads_processing.nf`、`src/ip_filtering.R` | 内部引物（IP）参考出错时显式报错，不再静默跳过过滤；`ip_filtering` 新增第 7 个输出 `<chr>_ipf.stats.tsv`（见下） |
 | `src/ip_filtering.R` | 正链转录本的 IP 片段从不剔除（被负链判断覆盖），已修正（见下） |
 | `src/mapping_filtering.R`、`workflows/reads_processing.nf` | 三处从不生效的过滤改为生效；片段读段覆盖过滤 (c) 之前，reads 落在多个不相连位点的 UMI 只保留 read 最多的位点（见下） |
-| `src/gtf_processing.R`、`workflows/annotation_preprocessing.nf` | isoform 合并：两条链都从外显子 1 开始比较，只合并窗口内每个外显子都一致的 isoform，并在各组自己的最后一个外显子处记录（见下） |
+| `src/gtf_processing.R`、`workflows/annotation_preprocessing.nf` | isoform 合并：两条链都从外显子 1 开始比较，只合并窗口内每个外显子都一致的 isoform，并在各组自己的最后一个外显子处记录；合并组以成员级长表和组编号传递，不再反解析 `_` 连接的名字（见下） |
 
 ## 测试
 
@@ -23,7 +23,7 @@
 - `Rscript tests/check_ip_filtering.R`：用合成 reads 检查 `ip_filtering.R`：空参考报错、显式放行、正负链正例剔除、阈值负例、格式错误报错，以及统计文件。
 - `NEXTFLOW=<nextflow> bash tests/check_ip_reference.sh`：检查 `main.nf` 对 tar.gz / gz / 列数不对 / 不存在的 `--ipdb` 直接报错，以及 `ip_splitting` 空分片报错与 `--ip_allow_empty_chr` 放行（驱动脚本 `tests/check_ip_splitting.nf`）。
 - `Rscript tests/check_mapping_filtering.R [脚本路径]`：用合成 reads 检查 `mapping_filtering.R`：缺 UMI 的片段被删除；reads 落在两个不相连基因上的 UMI 保留 read 多的基因、平局删除；重叠基因中不能覆盖片段全部 read 的转录本被删除；stderr 计数。
-- `Rscript tests/check_gtf_processing.R [脚本路径]`：用合成注释检查 `gtf_processing.R` 两条链的 isoform 合并：3' 外显子剪接位点不同不合并、3' 端相差不超过 `de_threshold` 合并、只有每个外显子都一致的 isoform 才合并、同簇有更长 isoform 时较短的一致 isoform 仍合并（含单外显子和窗口截断的情形）。
+- `Rscript tests/check_gtf_processing.R [脚本路径]`：用合成注释检查 `gtf_processing.R` 两条链的 isoform 合并：3' 外显子剪接位点不同不合并、3' 端相差不超过 `de_threshold` 合并、只有每个外显子都一致的 isoform 才合并、同簇有更长 isoform 时较短的一致 isoform 仍合并（含单外显子和窗口截断的情形）；转录本名含 `_` 时仍合并、同一基因两组的拼接名相同（`{TV1_TV2, TV3}` 与 `{TV1, TV2_TV3}`）或在两个 3' 端簇的同一外显子处结束时不串组，日志组数与 `*_collapsed_isoforms.txt` 行数一致。
 
 ## 内部引物（IP）参考：显式报错
 
@@ -56,7 +56,7 @@
 - **正链遍历顺序**：外显子按 `unique(curr$exon_number)` 遍历，顺序随基因组坐标。负链从外显子 1（3' 端）开始，正链却从最 5' 的外显子开始，第一步就记录了合并组，之后外显子 1 不一致时的 `break` 已来不及。现用 `sort()`，两条链都从外显子 1 开始。
 - **边界对齐被覆盖**：非首个外显子先在 `current.2` 中对齐窗口截断处的边界，下一句却从 `current` 重新分组，对齐结果被丢弃。现从 `current.2` 分组。
 - **没有逐外显子的一致性**：每个外显子都对整个簇重新分组，只要簇内任意两个 isoform 在该外显子一致就继续，最后只按最 5' 的外显子记录合并组，所以中间外显子不同（另一个剪接位点或另一个外显子）的 isoform 也会被合并。现用 `key` 记录每个 isoform 到目前为止所在的组，只有之前每个外显子都同组的 isoform 才继续比较。只修正第二点而不修正这一点时，新增的 28 个合并组全部属于这种结构不同的合并。
-- **较短 isoform 的合并组不被记录**：上游只在簇内外显子最多的 isoform 的最后一个外显子处记录合并组，窗口内外显子较少、彼此完全一致的 isoform 只要同簇还有更长的 isoform 就永远不会合并（例如 chr1 的 TNFRSF4-203/209，同簇的 TNFRSF4-208 在窗口内有 5 个外显子；codex 预检发现）。现在每组在其成员共同的最后一个外显子处记录。成员最后一个外显子的 5' 边界不要求一致，与上游对簇内最后一个外显子的处理相同（窗口截断处或转录起点）。窗口截断处的边界对齐只在本外显子结束的 isoform 之间进行，否则被截断的外显子会被拉到继续延伸的 isoform 的边界，与本来一致的同伴分开；组标识改用每一步的分组编号，不再用 `_` 连接的转录本名（名字本身可能含 `_`）。这两点来自第二次 codex 预检，在本注释上结果与只修正前四处时相同。
+- **较短 isoform 的合并组不被记录**：上游只在簇内外显子最多的 isoform 的最后一个外显子处记录合并组，窗口内外显子较少、彼此完全一致的 isoform 只要同簇还有更长的 isoform 就永远不会合并（例如 chr1 的 TNFRSF4-203/209，同簇的 TNFRSF4-208 在窗口内有 5 个外显子；codex 预检发现）。现在每组在其成员共同的最后一个外显子处记录。成员最后一个外显子的 5' 边界不要求一致，与上游对簇内最后一个外显子的处理相同（窗口截断处或转录起点）。窗口截断处的边界对齐只在本外显子结束的 isoform 之间进行，否则被截断的外显子会被拉到继续延伸的 isoform 的边界，与本来一致的同伴分开；组标识改用每一步的分组编号，不再用 `_` 连接的转录本名（名字本身可能含 `_`；函数返回之后的部分见下面「组标识」）。这两点来自第二次 codex 预检，在本注释上结果与只修正前四处时相同。
 - 实测（11-26 运行的 `merge_quants.txt` 与 25 条染色体的注释；「不一致」指窗口内除外显子 1 的 3' 端和各 isoform 最后一个外显子的 5' 端外，有外显子边界不同）：
 
   | 版本 | 正链合并组（不一致） | 负链合并组（不一致） | 被合并的 isoform |
@@ -68,6 +68,24 @@
 
   前三处删掉的正是 1,007 个不一致组；第四处新增的组都是窗口内结构一致、上游因同簇有更长 isoform 而漏掉的。**此后结果与上游不再等效。**
 - `isoform_selection_weighting` 的命令行增加 `--label <chr>`（stderr 打印合并组数），同时使 `-resume` 不复用修正前的缓存。
+
+### 组标识：不再反解析 `_`（已修正，2026-12-23）
+
+**问题：**`5a028fa` 只把 `collapseIsoforms` 内部传递的 `key` 换成了分组编号，函数仍只返回 `_` 连接的成员名（上游写法），主程序再按 `_` 拆回成员、按连接串分组。转录本名含 `_`（RefSeq `NM_…`、StringTie `MSTRG_…` 等）时拆出的片段对不上，合并静默丢失；同一基因的 `{A_B, C}` 与 `{A, B_C}` 连接后相同，成员会被并错组。
+
+**改动（只有 `src/gtf_processing.R`）：**
+
+- `collapseIsoforms` 返回成员级长表，每个成员一行：`group_id`、`transcript_name`、`collapsed`。`group_id` 为 `<3' 端簇>:<外显子>:<分组编号>`，在同一基因内唯一；必须带簇序号，因为不同簇在同一外显子处的分组编号会重复。
+- 按 `(gene_name, transcript_name)` 直接 `left_join`（`relationship = "many-to-one"`，一个转录本出现在两组时报错退出）；选代表转录本和重算 `endR` 按 `(gene_name, group_id)` 分组，未合并的转录本各自成组（`none:<转录本名>`）。
+- `collapsed` 仍是 `_` 连接的成员名，只用于展示和落盘，不再拆分，也不作分组依据。`<chr>_collapsed_isoforms.txt` 仍是无表头的两列（`gene_name`、`collapsed`），每组一行，连接名相同的两组是两行；`<chr>.exons` 的列不变。stderr 的组数按不重复的 `(gene_name, group_id)` 统计。
+- 删除窗口截断处的单独对齐（`endR==distance_transcriptome-1` 的四处）及随之无用的参数 `distance_transcriptome`：窗口过滤只保留 `startR < dt_threshold` 的外显子，被截断的外显子必是该转录本在窗口内的最后一个，已由「在本外显子结束的 isoform 之间对齐」覆盖。删除前后分别做了下面的等效性比较。
+- 组内 bulk TPM 并列最高时保留所有并列者，与上游相同，这次有意不改，已在代码中注明。HRR568828–HRR568835 联合运行（v44）的 19,393 个合并组中有 547 组并列，因此多保留 1,011 个转录本。
+
+**测试：**`tests/check_gtf_processing.R` 新增 GT、GU（名字含 `_`，两条链）、GV（连接名相同的两组）和 GW（两个 3' 端簇在同一外显子处结束）。在 `5a028fa` 上 GT、GU、GV 相关的检查失败，GW 通过；GW 和 GV 用来防止 `group_id` 漏掉簇序号。
+
+**等效性：**2026-12-23 用 `5a028fa` 运行（2026-12-16，8 个文库联合）的 25 个 `isoform_selection_weighting` 任务的输入（GENCODE v44 各染色体注释和 `merge_quants.txt`，参数 600 / 30）重跑本版本，与任务输出逐个比较：`<chr>.exons`、`<chr>.exons_unique`、`<chr>_collapsed_isoforms.txt` 在 25 条染色体上全部逐字节相同（19,393 个合并组）。
+
+**缓存：**本改动只改 `src/gtf_processing.R`，不改变任何 process 脚本文本，因此不会使 Nextflow 任务哈希失效；在 GENCODE v44 上输出与 `5a028fa` 完全一致，所以复用旧缓存不改变结果，但在其他注释上行为不同（修复了静默丢失合并）。
 
 ## dedup_mode
 

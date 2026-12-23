@@ -2,6 +2,7 @@
 # Checks gtf_processing.R isoform collapsing on both strands: isoforms whose 3' exon has another splice site
 # (start on '+', end on '-') are kept apart, isoforms whose 3' ends lie within de_threshold are collapsed, only
 # isoforms that match at every exon of the window are collapsed together, and '+' and '-' give the same result.
+# Transcript names containing "_" must neither lose their group nor mix two groups.
 # Usage: Rscript tests/check_gtf_processing.R [path/to/gtf_processing.R]
 cmd_args = commandArgs(trailingOnly = FALSE)
 script_dir = dirname(normalizePath(sub("^--file=", "", cmd_args[grep("^--file=", cmd_args)])))
@@ -62,17 +63,38 @@ gtf = rbind(
   # GS '+': TS1/TS2 have a single exon in the window (both clipped), TS3 has two. TS1/TS2 are collapsed at exon 1
   ex("GS", "+", "TS1", 101001, 102000),
   ex("GS", "+", "TS2", 101201, 102000),
-  ex("GS", "+", "TS3", c(101001, 101801), c(101100, 102000))
+  ex("GS", "+", "TS3", c(101001, 101801), c(101100, 102000)),
+  # GT '+': names containing "_" (RefSeq style), 3' ends 10 nt apart -> collapsed
+  ex("GT", "+", "NM_001_1", c(111001, 111801), c(111100, 112000)),
+  ex("GT", "+", "NM_001_2", c(111001, 111801), c(111100, 111990)),
+  # GU '-': mirror of GT
+  ex("GU", "-", "NR_002_1", c(121001, 121901), c(121200, 122000)),
+  ex("GU", "-", "NR_002_2", c(121011, 121901), c(121200, 122000)),
+  # GV '+': two groups with different members whose "_"-joined names are both TV1_TV2_TV3: {TV1_TV2, TV3} at the
+  # first 3' end and {TV1, TV2_TV3} at the second. The first member starts 10 nt upstream, which fixes the join order
+  ex("GV", "+", "TV1_TV2", c(131001, 131801), c(131100, 131990)),
+  ex("GV", "+", "TV3", c(131011, 131801), c(131100, 132000)),
+  ex("GV", "+", "TV1", c(135001, 135801), c(135100, 136000)),
+  ex("GV", "+", "TV2_TV3", c(135011, 135801), c(135100, 135990)),
+  # GW '-': two 3' end clusters of one gene, each with one group that ends at exon 2
+  ex("GW", "-", "TW1", c(141001, 141901), c(141200, 142000)),
+  ex("GW", "-", "TW2", c(141011, 141901), c(141200, 142000)),
+  ex("GW", "-", "TW3", c(145011, 145901), c(145200, 146000)),
+  ex("GW", "-", "TW4", c(145001, 145901), c(145200, 146000))
 )
 write.table(gtf, "chr21.gtf", sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
 qf = data.frame(gene_name = c("GP", "GP", "GM", "GM", "GC", "GC", "GD", "GD", rep("GI", 4), rep("GJ", 4),
-                              rep("GK", 3), rep("GL", 3), rep("GN", 3), rep("GO", 3), rep("GS", 3)),
+                              rep("GK", 3), rep("GL", 3), rep("GN", 3), rep("GO", 3), rep("GS", 3),
+                              rep("GT", 2), rep("GU", 2), rep("GV", 4), rep("GW", 4)),
                 transcript_name = c("TP1", "TP2", "TM1", "TM2", "TC1", "TC2", "TD1", "TD2",
                                     "TI1", "TI2", "TI3", "TI4", "TJ1", "TJ2", "TJ3", "TJ4",
                                     "TK1", "TK2", "TK3", "TL1", "TL2", "TL3",
-                                    "TN1", "TN2", "TN3", "TO1", "TO2", "TO3", "TS1", "TS2", "TS3"),
+                                    "TN1", "TN2", "TN3", "TO1", "TO2", "TO3", "TS1", "TS2", "TS3",
+                                    "NM_001_1", "NM_001_2", "NR_002_1", "NR_002_2",
+                                    "TV1_TV2", "TV3", "TV1", "TV2_TV3", "TW1", "TW2", "TW3", "TW4"),
                 bulk_TPMperc = c(60, 40, 60, 40, 60, 40, 60, 40, 30, 30, 25, 15, 30, 30, 25, 15,
-                                 50, 30, 20, 50, 30, 20, 50, 30, 20, 50, 30, 20, 50, 30, 20))
+                                 50, 30, 20, 50, 30, 20, 50, 30, 20, 50, 30, 20, 50, 30, 20,
+                                 60, 40, 60, 40, 30, 10, 20, 40, 10, 20, 30, 40))
 write.table(qf, "merge_quants.txt", sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
 
 rscript = file.path(R.home("bin"), "Rscript")
@@ -87,7 +109,11 @@ if (!is.null(status) && status != 0) {
 coll = if (file.size("chr21_collapsed_isoforms.txt") > 0) {
   read.delim("chr21_collapsed_isoforms.txt", header = FALSE, col.names = c("gene_name", "collapsed"))
 } else data.frame(gene_name = character(0), collapsed = character(0))
-groups = vapply(strsplit(coll$collapsed, "_", fixed = TRUE), function(x) paste(sort(x), collapse = "_"), "")
+# number of rows of `gene` that show the two members a and b (in either order). The joined string is never split:
+# names may contain "_"
+n_rows = function(gene, a, b) sum(coll$gene_name == gene & coll$collapsed %in% c(paste0(a, "_", b), paste0(b, "_", a)))
+# TRUE when a and b form the only group of `gene`
+only_group = function(gene, a, b) n_rows(gene, a, b) == 1 && sum(coll$gene_name == gene) == 1
 exons = read.delim("chr21.exons")
 kept = sort(unique(exons$transcript_name))
 
@@ -98,23 +124,38 @@ check = function(name, ok) {
 }
 check("'+' isoforms with another 3' exon acceptor are not collapsed", !("GP" %in% coll$gene_name))
 check("'-' isoforms with another 3' exon acceptor are not collapsed", !("GM" %in% coll$gene_name))
-check("'+' isoforms with 3' ends within de_threshold are collapsed", "TC1_TC2" %in% groups)
-check("'-' isoforms with 3' ends within de_threshold are collapsed", "TD1_TD2" %in% groups)
-check("'+' only isoforms matching at every exon are collapsed", "TI3_TI4" %in% groups && sum(coll$gene_name == "GI") == 1)
-check("'-' only isoforms matching at every exon are collapsed", "TJ3_TJ4" %in% groups && sum(coll$gene_name == "GJ") == 1)
-check("'+' matching isoforms shorter than another cluster member are collapsed", "TK1_TK2" %in% groups && sum(coll$gene_name == "GK") == 1)
-check("'-' matching isoforms shorter than another cluster member are collapsed", "TL1_TL2" %in% groups && sum(coll$gene_name == "GL") == 1)
-check("'-' clipped and naturally ending exons match despite a continuing transcript", "TN1_TN2" %in% groups && sum(coll$gene_name == "GN") == 1)
-check("'+' clipped and naturally ending exons match despite a continuing transcript", "TO1_TO2" %in% groups && sum(coll$gene_name == "GO") == 1)
-check("single-exon isoforms are collapsed next to a longer isoform", "TS1_TS2" %in% groups && sum(coll$gene_name == "GS") == 1)
-check("exactly nine collapsed groups", length(groups) == 9)
+check("'+' isoforms with 3' ends within de_threshold are collapsed", only_group("GC", "TC1", "TC2"))
+check("'-' isoforms with 3' ends within de_threshold are collapsed", only_group("GD", "TD1", "TD2"))
+check("'+' only isoforms matching at every exon are collapsed", only_group("GI", "TI3", "TI4"))
+check("'-' only isoforms matching at every exon are collapsed", only_group("GJ", "TJ3", "TJ4"))
+check("'+' matching isoforms shorter than another cluster member are collapsed", only_group("GK", "TK1", "TK2"))
+check("'-' matching isoforms shorter than another cluster member are collapsed", only_group("GL", "TL1", "TL2"))
+check("'-' clipped and naturally ending exons match despite a continuing transcript", only_group("GN", "TN1", "TN2"))
+check("'+' clipped and naturally ending exons match despite a continuing transcript", only_group("GO", "TO1", "TO2"))
+check("single-exon isoforms are collapsed next to a longer isoform", only_group("GS", "TS1", "TS2"))
+check("'+' isoforms with '_' in their names are collapsed", only_group("GT", "NM_001_1", "NM_001_2"))
+check("'-' isoforms with '_' in their names are collapsed", only_group("GU", "NR_002_1", "NR_002_2"))
+check("two groups with the same joined names stay two groups", n_rows("GV", "TV1", "TV2_TV3") == 2 && sum(coll$gene_name == "GV") == 2)
+check("two groups ending at the same exon in two 3' end clusters stay two groups",
+      n_rows("GW", "TW1", "TW2") == 1 && n_rows("GW", "TW3", "TW4") == 1 && sum(coll$gene_name == "GW") == 2)
+check("exactly fifteen collapsed groups", nrow(coll) == 15)
 check("kept transcripts", identical(kept, sort(c("TP1", "TP2", "TM1", "TM2", "TC1", "TD1",
                                                   "TI1", "TI2", "TI3", "TJ1", "TJ2", "TJ3",
                                                   "TK1", "TK3", "TL1", "TL3",
-                                                  "TN1", "TN3", "TO1", "TO3", "TS1", "TS3"))))
+                                                  "TN1", "TN3", "TO1", "TO3", "TS1", "TS3",
+                                                  "NM_001_1", "NR_002_1", "TV1_TV2", "TV2_TV3", "TW2", "TW4"))))
 check("collapsed '+' representative takes the farthest 3' end", max(exons$end[exons$transcript_name == "TC1"]) == 22000)
 check("collapsed '-' representative takes the farthest 3' end", min(exons$start[exons$transcript_name == "TD1"]) == 31001)
-check("log reports the collapsed group count", any(grepl("gtf_processing\\[chr21\\]: collapsed isoform groups: 9$", log)))
+check("each group with the same joined names takes its own representative and 3' end",
+      identical(kept[kept %in% c("TV1_TV2", "TV3", "TV1", "TV2_TV3")], sort(c("TV1_TV2", "TV2_TV3"))) &&
+        max(exons$end[exons$transcript_name == "TV1_TV2"]) == 132000 &&
+        max(exons$end[exons$transcript_name == "TV2_TV3"]) == 136000)
+check("each 3' end cluster takes its own representative and 3' end",
+      identical(kept[kept %in% paste0("TW", 1:4)], c("TW2", "TW4")) &&
+        min(exons$start[exons$transcript_name == "TW2"]) == 141001 &&
+        min(exons$start[exons$transcript_name == "TW4"]) == 145001)
+log_n = sub("^.*gtf_processing\\[chr21\\]: collapsed isoform groups: ", "", grep("collapsed isoform groups: ", log, value = TRUE))
+check("log reports the collapsed group count", identical(log_n, "15") && nrow(coll) == 15)
 
 setwd(owd)
 if (n_fail > 0) {
