@@ -13,6 +13,8 @@ parser$add_argument('exons', type='character', help='path of exons file')
 parser$add_argument('output_path', type='character', help='path of output bed file')
 # fork addition
 parser$add_argument('--label', type='character', default='', help='label for log messages, e.g. sample:chr')
+parser$add_argument('--allow_empty', action='store_true', default=FALSE,
+                    help='allow a chromosome where no read is left after filtering (otherwise stop with an error)')
 args = parser$parse_args()
 
 
@@ -80,10 +82,12 @@ reads = reads %>%
 
 #c. For each fragment, check if the mapped transcripts intersect all the associated read ids
 # fork: a locus is a set of genes linked to each other by a shared read of the fragment. A fragment (CB::UMI)
-# with reads in several unlinked loci is kept only in the locus holding most of its reads, as Cell Ranger assigns
-# a UMI to one gene, and dropped on a tie. These are mostly one molecule's reads split between paralogs
-# (e.g. GATD3/GATD3B) plus a few UMI collisions; upstream counted the reads over the whole chromosome, which
-# removed every such fragment. Within the locus a transcript must still explain every read of the fragment.
+# with reads in several unlinked loci is kept only in the locus holding most of its reads, and dropped on a tie.
+# This resembles, but is not, Cell Ranger's UMI-to-gene assignment: the votes here are the distinct readIDs left after
+# deduplication and filters (a) and (b), without a MAPQ filter and per chromosome; Cell Ranger counts the raw reads
+# confidently mapped (MAPQ 255) to each gene. These are mostly one molecule's reads split between paralogs
+# (e.g. GATD3/GATD3B) plus a few UMI collisions; counting the reads over the whole chromosome, as upstream meant to,
+# would remove every such fragment. Within the locus a transcript must still explain every read of the fragment.
 frag_gene = data.table::as.data.table(as.data.frame(dplyr::distinct(reads, frag.id, readID, gene_name)))
 frag_gene[, locus := gene_name]
 repeat {
@@ -172,6 +176,14 @@ rm(spliceds)
 rm(tmp)
 rm(trs.todel)
 gc()
+
+# fork: a chromosome without any mapped read used to go through silently
+if (nrow(reads) == 0) {
+  msg = paste0("mapping_filtering[", args$label, "]: no read of '", args$bed, "' is left after mapping to '", args$exons, "' and filtering")
+  if (!isTRUE(args$allow_empty)) stop(msg, ". Check that --gtf and the BAM use the same genome and chromosome names, ",
+                                      "or list this chromosome in --allow_empty_chr if it may be empty")
+  message("WARNING: ", msg, "; allowed by --allow_empty_chr")
+}
 
 #Calculate relative coordinates
 reads = reads %>%

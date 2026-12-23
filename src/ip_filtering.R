@@ -20,6 +20,8 @@ parser$add_argument('output_path', type='character', help='path of output reads 
 # fork additions
 parser$add_argument('--allow_empty_ipdb', action='store_true', default=FALSE,
                     help='allow an empty IP reference for this chromosome (otherwise stop with an error)')
+parser$add_argument('--allow_empty_reads', action='store_true', default=FALSE,
+                    help='allow a chromosome without any read before or after filtering (otherwise stop with an error)')
 parser$add_argument('--stats_out', type='character', default=NULL, help='path of a one-row TSV with kept/removed counts')
 parser$add_argument('--label', type='character', default='', help='label written to the stats row, e.g. sample:chr')
 args = parser$parse_args()
@@ -44,6 +46,14 @@ message("Opening...")
 #reads
 reads = readRDS(args$reads)
 READS_IN = nrow(distinct(reads, readID))
+# fork: a chromosome without any read used to go through silently
+check_reads = function(n, when) {
+    if (n > 0) return(invisible(NULL))
+    msg = paste0("ip_filtering[", args$label, "]: no read ", when, " internal priming filtering of '", args$reads, "'")
+    if (!isTRUE(args$allow_empty_reads)) stop(msg, ". List this chromosome in --allow_empty_chr if it may be empty")
+    message("WARNING: ", msg, "; allowed by --allow_empty_chr")
+}
+check_reads(READS_IN, "before")
 #ipdb
 ipdb = fread(args$ip_file,col.names = c("seqnames.ip","start.ip","end.ip","c4","c5","strand.ip"), nThread=1)
 IP_SITES = nrow(ipdb)
@@ -150,6 +160,7 @@ if(nrow(ipdb)==0){
     #writing readID
     read_ids = distinct(reads, readID)
     READS_OUT = nrow(read_ids)
+    if (READS_IN > 0) check_reads(READS_OUT, "left after")
     read_ids %>% fwrite(file=args$output_read_ids, sep="\t")
     reads = reads %>% dplyr::select(!readID)
 

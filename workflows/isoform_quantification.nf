@@ -2,6 +2,14 @@
 
 
 
+include { src_version } from './fork_helpers.nf'
+
+SRC_COMPUTE_PROB = src_version(['compute_prob.R'])
+SRC_FRAGMENT_PROBABILITIES = src_version(['fragment_probabilities.R'])
+SRC_MERGE_AND_WRITECELLS = src_version(['merge_and_writecells.R'])
+SRC_EM_ALGORITHM = src_version(['em_algorithm.R'])
+SRC_MERGE_DGE_PRED = src_version(['merge_DGE_PRED.R', 'APAtoseurat.R'])
+
 process probability_distribution {
 	tag "${sample_id}"
 	publishDir "${params.outputDir}/Runfiles/isoform_quantification/fragment_probabilities/${sample_id}", overwrite:'true'
@@ -18,6 +26,7 @@ process probability_distribution {
 
 	script:
         """
+        #src: ${SRC_COMPUTE_PROB}
         cat *_unique.reads > all_unique_reads.txt
         Rscript ${baseDir}/src/compute_prob.R all_unique_reads.txt ${gene_frac} ${binsz} ${sample_id}_probabilities.txt ${sample_id}_probabilities.pdf
         """
@@ -39,6 +48,7 @@ process fragment_probabilities{
 
 	script:
         """
+        #src: ${SRC_FRAGMENT_PROBABILITIES}
         Rscript ${baseDir}/src/fragment_probabilities.R ${reads} ${probabilities} ${chr}_frag.reads
         """
 }
@@ -58,6 +68,7 @@ process cells_splitting{
 	
 	script:
 	    """
+	    #src: ${SRC_MERGE_AND_WRITECELLS}
 	    Rscript ${baseDir}/src/merge_and_writecells.R "."
 	    """
 }
@@ -76,6 +87,7 @@ process em_algorithm{
 	
 	script:
 	"""
+	#src: ${SRC_EM_ALGORITHM}
 	Rscript ${baseDir}/src/em_algorithm.R ${cell} ${cell.baseName}.pred
 	"""
 }
@@ -117,6 +129,7 @@ process dge_generation{
 	script:
 	"""
 	# apa-agent patch: sparse DGE v2 (no pivot_wider; EM-discarded NA prob -> 0 + record; finite check)
+	#src: ${SRC_MERGE_DGE_PRED}
 	#Merge ALL cells prediction with DGE table
 	Rscript ${baseDir}/src/merge_DGE_PRED.R ${raw_dge} ${isoforms} ${sample_id}_APADGE.txt
 

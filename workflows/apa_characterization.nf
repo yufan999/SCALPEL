@@ -4,6 +4,10 @@
 	Downstream analysis of samples (default params)
 */
 
+include { src_version } from './fork_helpers.nf'
+
+SRC_SCALPEL_LIBRARY = src_version(['scalpel_library.R', 'analysis_samples.R'])
+
 process differential_isoform_usage{
 	tag "${objs}"
 	publishDir "${params.outputDir}/", overwrite: true, mode: 'copy'
@@ -18,12 +22,14 @@ process differential_isoform_usage{
 	script:
 		if( params.clusters == null )
 			"""
+			#src: ${SRC_SCALPEL_LIBRARY}
 			cp ${baseDir}/src/scalpel_library.R .
 			Rscript ${baseDir}/src/analysis_samples.R ./ NULL DIU_table.csv
 			"""
 
 		else if( params.clusters != null )
 			"""
+			#src: ${SRC_SCALPEL_LIBRARY}
 			cp ${baseDir}/src/scalpel_library.R .
 			Rscript ${baseDir}/src/analysis_samples.R ./ ${params.clusters} DIU_table.csv
 			"""

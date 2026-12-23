@@ -21,6 +21,8 @@ parser$add_argument('OUTPUT', type="character", help='path of output gtf file')
 parser$add_argument('OUTPUT_UNIQUE', type="character", help='path of output gtf file unique isoform')
 # fork addition
 parser$add_argument('--label', type="character", default='', help='label for log messages, e.g. chromosome')
+parser$add_argument('--allow_empty', action='store_true', default=FALSE,
+                    help='allow a chromosome without any bulk-quantified isoform: warn and write no output (otherwise stop)')
 args = parser$parse_args()
 
 
@@ -145,10 +147,17 @@ gtf = fread(GTF_PATH, col.names=c("seqnames","start","end","width","strand","gen
 #. Read bulk quantification...
 qf = fread(QF_PATH, col.names=c("gene_name","transcript_name", "bulk_TPMperc")) %>% dplyr::filter(transcript_name %in% gtf$transcript_name)
 
+# fork: upstream only warned and wrote nothing, so the chromosome silently disappeared from every sample
+if(nrow(qf)==0 && !isTRUE(args$allow_empty)){
+  stop("gtf_processing[", args$label, "]: none of the ", dplyr::n_distinct(gtf$transcript_name), " transcripts of '", GTF_PATH,
+       "' has a bulk quantification in '", QF_PATH, "'. Check that --gtf and --transcriptome use the same transcripts, ",
+       "or list this chromosome in --allow_empty_chr to leave it out")
+}
+
 if(nrow(qf)==0){
-  
-  warning(paste("Any bulk quantification found for the file ", GTF_PATH))
-  warning("Check coherence between GTF annotation and FASTA reference for the genome...")
+
+  message("WARNING: gtf_processing[", args$label, "]: no bulk quantification for any transcript of '", GTF_PATH,
+          "'; allowed by --allow_empty_chr, the chromosome is left out")
 
 }else{
 
@@ -216,9 +225,20 @@ if(nrow(qf)==0){
 
   #. Collapsing similar transcripts
   # fork: grouped by (gene_name, group_id); upstream grouped by the joined names
-  gtf = left_join(gtf, qf) %>% 
+  gtf = left_join(gtf, qf)
+  # fork: a group none of whose members has a bulk quantification is dropped, like an unquantified transcript outside
+  # any group; the number of such groups is reported
+  unquantified = dplyr::filter(gtf, collapsed!="none") %>%
     group_by(gene_name, group_id) %>%
-    dplyr::mutate(check=ifelse(collapsed!="none",max(bulk_TPMperc),bulk_TPMperc), 
+    dplyr::summarise(lost = all(is.na(bulk_TPMperc)), .groups = "drop") %>%
+    dplyr::filter(lost)
+  message("gtf_processing[", args$label, "]: collapsed isoform groups dropped, no member has a bulk quantification: ",
+          nrow(unquantified), " (genes: ", dplyr::n_distinct(unquantified$gene_name), ")")
+  # fork: the maximum is taken over the quantified members. Upstream's max() was NA as soon as one member had no bulk
+  # quantification, which dropped the whole group, quantified members included
+  gtf = gtf %>%
+    group_by(gene_name, group_id) %>%
+    dplyr::mutate(check=if(all(is.na(bulk_TPMperc))) NA_real_ else ifelse(collapsed!="none",max(bulk_TPMperc,na.rm=TRUE),bulk_TPMperc),
       end=ifelse(strand=="+" & collapsed!="none" & exon_number==1,max(end),end), 
       start=ifelse(strand=="-" & collapsed!="none" & exon_number==1,min(start),start)) %>% 
     # upstream behaviour, kept on purpose: when members tie at the group's maximum (e.g. all 0), every tied

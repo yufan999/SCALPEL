@@ -58,6 +58,21 @@ check("log reports the multi-locus fragments", any(grepl("several unlinked loci:
 check("log reports filter c removing 1 of 5 pairs", any(grepl("filter c removed 1 of 5 ", log)))
 check("log reports the concordance filter", any(grepl("concordance removed 0 ", log)))
 
+# no read left: error unless --allow_empty is given
+write.table(transform(bed, start = start + 200000, end = end + 200000, frag = f1), "off.bed", sep = "\t", quote = FALSE,
+            row.names = FALSE, col.names = FALSE)
+write.table(rbind(exons, transform(exons[2, ], start = 400001, end = 401000)), "off.exons", sep = "\t", quote = FALSE, row.names = FALSE)
+empty_run = function(...) {
+  o = suppressWarnings(system2(rscript, c(shQuote(mf), "off.bed", "off.exons", "off.reads", "--label", "test:chr21", ...),
+                               stdout = TRUE, stderr = TRUE))
+  list(status = if (is.null(attr(o, "status"))) 0 else attr(o, "status"), log = paste(o, collapse = "\n"))
+}
+strict = empty_run()
+check("no read left: error and no output", strict$status != 0 && grepl("no read of 'off.bed' is left", strict$log, fixed = TRUE) && !file.exists("off.reads"))
+allowed = empty_run("--allow_empty")
+check("no read left with --allow_empty: warning and an empty table", allowed$status == 0 &&
+        grepl("WARNING: mapping_filtering[test:chr21]: no read of", allowed$log, fixed = TRUE) && nrow(readRDS("off.reads")) == 0)
+
 setwd(owd)
 if (n_fail > 0) {
   cat(log, sep = "\n")

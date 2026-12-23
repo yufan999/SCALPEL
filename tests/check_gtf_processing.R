@@ -2,7 +2,8 @@
 # Checks gtf_processing.R isoform collapsing on both strands: isoforms whose 3' exon has another splice site
 # (start on '+', end on '-') are kept apart, isoforms whose 3' ends lie within de_threshold are collapsed, only
 # isoforms that match at every exon of the window are collapsed together, and '+' and '-' give the same result.
-# Transcript names containing "_" must neither lose their group nor mix two groups.
+# Transcript names containing "_" must neither lose their group nor mix two groups. A group loses only its unquantified
+# members; it is dropped as a whole, and counted in the log, when no member has a bulk quantification.
 # Usage: Rscript tests/check_gtf_processing.R [path/to/gtf_processing.R]
 cmd_args = commandArgs(trailingOnly = FALSE)
 script_dir = dirname(normalizePath(sub("^--file=", "", cmd_args[grep("^--file=", cmd_args)])))
@@ -80,21 +81,33 @@ gtf = rbind(
   ex("GW", "-", "TW1", c(141001, 141901), c(141200, 142000)),
   ex("GW", "-", "TW2", c(141011, 141901), c(141200, 142000)),
   ex("GW", "-", "TW3", c(145011, 145901), c(145200, 146000)),
-  ex("GW", "-", "TW4", c(145001, 145901), c(145200, 146000))
+  ex("GW", "-", "TW4", c(145001, 145901), c(145200, 146000)),
+  # groups with members missing from merge_quants.txt. GX '+': TX1 (farthest 3' end) is not quantified, TX2 is
+  ex("GX", "+", "TX1", c(151001, 151801), c(151100, 152000)),
+  ex("GX", "+", "TX2", c(151001, 151801), c(151100, 151990)),
+  # GY '-': three members, only TY1 is not quantified; TY3 has the highest TPM of the others
+  ex("GY", "-", "TY1", c(161001, 161901), c(161200, 162000)),
+  ex("GY", "-", "TY2", c(161011, 161901), c(161200, 162000)),
+  ex("GY", "-", "TY3", c(161006, 161901), c(161200, 162000)),
+  # GZ '+': {TZ1, TZ2} is not quantified at all; the single isoform TZ3 at another 3' end is
+  ex("GZ", "+", "TZ1", c(171001, 171801), c(171100, 172000)),
+  ex("GZ", "+", "TZ2", c(171001, 171801), c(171100, 171990)),
+  ex("GZ", "+", "TZ3", c(175001, 175801), c(175100, 176000))
 )
 write.table(gtf, "chr21.gtf", sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
 qf = data.frame(gene_name = c("GP", "GP", "GM", "GM", "GC", "GC", "GD", "GD", rep("GI", 4), rep("GJ", 4),
                               rep("GK", 3), rep("GL", 3), rep("GN", 3), rep("GO", 3), rep("GS", 3),
-                              rep("GT", 2), rep("GU", 2), rep("GV", 4), rep("GW", 4)),
+                              rep("GT", 2), rep("GU", 2), rep("GV", 4), rep("GW", 4), "GX", "GY", "GY", "GZ"),
                 transcript_name = c("TP1", "TP2", "TM1", "TM2", "TC1", "TC2", "TD1", "TD2",
                                     "TI1", "TI2", "TI3", "TI4", "TJ1", "TJ2", "TJ3", "TJ4",
                                     "TK1", "TK2", "TK3", "TL1", "TL2", "TL3",
                                     "TN1", "TN2", "TN3", "TO1", "TO2", "TO3", "TS1", "TS2", "TS3",
                                     "NM_001_1", "NM_001_2", "NR_002_1", "NR_002_2",
-                                    "TV1_TV2", "TV3", "TV1", "TV2_TV3", "TW1", "TW2", "TW3", "TW4"),
+                                    "TV1_TV2", "TV3", "TV1", "TV2_TV3", "TW1", "TW2", "TW3", "TW4",
+                                    "TX2", "TY2", "TY3", "TZ3"),
                 bulk_TPMperc = c(60, 40, 60, 40, 60, 40, 60, 40, 30, 30, 25, 15, 30, 30, 25, 15,
                                  50, 30, 20, 50, 30, 20, 50, 30, 20, 50, 30, 20, 50, 30, 20,
-                                 60, 40, 60, 40, 30, 10, 20, 40, 10, 20, 30, 40))
+                                 60, 40, 60, 40, 30, 10, 20, 40, 10, 20, 30, 40, 100, 30, 70, 100))
 write.table(qf, "merge_quants.txt", sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
 
 rscript = file.path(R.home("bin"), "Rscript")
@@ -138,12 +151,13 @@ check("'-' isoforms with '_' in their names are collapsed", only_group("GU", "NR
 check("two groups with the same joined names stay two groups", n_rows("GV", "TV1", "TV2_TV3") == 2 && sum(coll$gene_name == "GV") == 2)
 check("two groups ending at the same exon in two 3' end clusters stay two groups",
       n_rows("GW", "TW1", "TW2") == 1 && n_rows("GW", "TW3", "TW4") == 1 && sum(coll$gene_name == "GW") == 2)
-check("exactly fifteen collapsed groups", nrow(coll) == 15)
+check("exactly eighteen collapsed groups", nrow(coll) == 18)
 check("kept transcripts", identical(kept, sort(c("TP1", "TP2", "TM1", "TM2", "TC1", "TD1",
                                                   "TI1", "TI2", "TI3", "TJ1", "TJ2", "TJ3",
                                                   "TK1", "TK3", "TL1", "TL3",
                                                   "TN1", "TN3", "TO1", "TO3", "TS1", "TS3",
-                                                  "NM_001_1", "NR_002_1", "TV1_TV2", "TV2_TV3", "TW2", "TW4"))))
+                                                  "NM_001_1", "NR_002_1", "TV1_TV2", "TV2_TV3", "TW2", "TW4",
+                                                  "TX2", "TY3", "TZ3"))))
 check("collapsed '+' representative takes the farthest 3' end", max(exons$end[exons$transcript_name == "TC1"]) == 22000)
 check("collapsed '-' representative takes the farthest 3' end", min(exons$start[exons$transcript_name == "TD1"]) == 31001)
 check("each group with the same joined names takes its own representative and 3' end",
@@ -155,7 +169,29 @@ check("each 3' end cluster takes its own representative and 3' end",
         min(exons$start[exons$transcript_name == "TW2"]) == 141001 &&
         min(exons$start[exons$transcript_name == "TW4"]) == 145001)
 log_n = sub("^.*gtf_processing\\[chr21\\]: collapsed isoform groups: ", "", grep("collapsed isoform groups: ", log, value = TRUE))
-check("log reports the collapsed group count", identical(log_n, "15") && nrow(coll) == 15)
+check("log reports the collapsed group count", identical(log_n, "18") && nrow(coll) == 18)
+# the 3' end of a group is that of all its members, quantified or not, as for fully quantified groups
+check("'+' group with an unquantified member keeps its quantified member, with the group's 3' end",
+      identical(kept[kept %in% c("TX1", "TX2")], "TX2") && max(exons$end[exons$transcript_name == "TX2"]) == 152000)
+check("'-' group with an unquantified member keeps the quantified member with the highest TPM, with the group's 3' end",
+      identical(kept[kept %in% paste0("TY", 1:3)], "TY3") && min(exons$start[exons$transcript_name == "TY3"]) == 161001)
+check("group without any quantified member is dropped, the gene's other isoform stays",
+      identical(kept[kept %in% paste0("TZ", 1:3)], "TZ3"))
+log_d = sub("^.*no member has a bulk quantification: ", "", grep("no member has a bulk quantification: ", log, value = TRUE))
+check("log reports the groups dropped for lack of quantification", identical(log_d, "1 (genes: 1)"))
+
+# a chromosome without any quantified transcript stops the script unless --allow_empty is given
+writeLines("G0\tT0\t1", "other_quants.txt")
+empty_run = function(...) {
+  out = suppressWarnings(system2(rscript, c(shQuote(gp), "chr21.gtf", "other_quants.txt", "600", "30", "empty.exons",
+                                            "empty.exons_unique", "--label", "chr21", ...), stdout = TRUE, stderr = TRUE))
+  list(status = if (is.null(attr(out, "status"))) 0 else attr(out, "status"), log = paste(out, collapse = "\n"))
+}
+strict = empty_run()
+check("no quantified transcript: error", strict$status != 0 && grepl("has a bulk quantification in 'other_quants.txt'", strict$log, fixed = TRUE))
+allowed = empty_run("--allow_empty")
+check("no quantified transcript with --allow_empty: warning, no output",
+      allowed$status == 0 && grepl("WARNING: gtf_processing[chr21]", allowed$log, fixed = TRUE) && !file.exists("empty.exons"))
 
 setwd(owd)
 if (n_fail > 0) {

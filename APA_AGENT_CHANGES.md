@@ -6,24 +6,28 @@
 
 | 文件 | 改动 |
 |---|---|
-| `workflows/reads_processing.nf` | Chromium 分支新增必填参数 `--dedup_mode`（`upstream` 或 `compound_cb_ub`）；samtools 的 index / sort / markdup（以及 `compound_cb_ub` 中的 view）使用 `task.cpus` 线程 |
-| `src/combined_cell_umi_tag.py`（新增） | 给每条 read 生成临时标签 `XU:Z:<CB>_<UB>`，并统计缺少 CB 或 UB 的 reads，统计 JSON 输出到 stderr |
+| `workflows/reads_processing.nf` | Chromium 分支新增必填参数 `--dedup_mode`（`upstream` 或 `compound_cb_ub`）；samtools 的 sort / markdup（以及 `compound_cb_ub` 中的 view）使用 `task.cpus` 线程；`bam_splitting` 直接使用 CellRanger 的 `.bai`，不再每个任务重建索引；关键管道加 `pipefail` 和计数核对（见下） |
+| `src/combined_cell_umi_tag.py`（新增） | 给每条 read 生成临时标签 `XU:Z:<CB>_<UB>`，并统计缺少 CB 或 UB 的 reads，统计 JSON 输出到 stderr，`--stats` 另写计数文件供调用方核对 |
+| `workflows/fork_helpers.nf`（新增）、`workflows/*.nf` | 所有调用 `src/` 脚本的 process 带脚本内容的版本令牌，改脚本后 `-resume` 会重算（见「缓存」） |
+| `main.nf`、`nextflow.config`、`workflows/*.nf`、`src/gtf_processing.R`、`src/mapping_filtering.R`、`src/ip_filtering.R` | 没有任何读段或结果的染色体默认报错，新增 `--allow_empty_chr` 显式允许（见「空染色体」） |
 | `workflows/annotation_preprocessing.nf` | salmon 的 `-p` 由固定的 4 改为 `task.cpus` |
 | `src/merge_DGE_PRED.R`、`src/APAtoseurat.R`、`workflows/isoform_quantification.nf` | DGE 改为稀疏矩阵，避免 `pivot_wider` 在大数据上整数溢出（见下）；`dge_generation` 的 `publishDir` 用 `saveAs` 把 `*_APADGE_discarded.tsv` 发布到 `<outputDir>/dge_discarded/`，其余输出仍在 `<outputDir>/` |
-| `nextflow.config` | 资源设置改为作者机器的值：`params.cpus = 40`、`params.memory = 350.GB`、`time = '2000h'`、`small_rec` 的 `maxRetries = 1`（上游为 16 / 40 GB / 4h / 3）；新增 `ip_allow_empty_chr = ''` |
+| `nextflow.config` | 新增 `ip_allow_empty_chr = ''` 和 `allow_empty_chr = ''`；资源设置与上游相同（`912dc57` 的本机设置已还原，见「资源与运行时限」） |
 | `main.nf`、`workflows/reads_processing.nf`、`src/ip_filtering.R` | 内部引物（IP）参考出错时显式报错，不再静默跳过过滤；`ip_filtering` 新增第 7 个输出 `<chr>_ipf.stats.tsv`（见下） |
 | `src/ip_filtering.R` | 正链转录本的 IP 片段从不剔除（被负链判断覆盖），已修正（见下） |
 | `src/mapping_filtering.R`、`workflows/reads_processing.nf` | 三处从不生效的过滤改为生效；片段读段覆盖过滤 (c) 之前，reads 落在多个不相连位点的 UMI 只保留 read 最多的位点（见下） |
-| `src/gtf_processing.R`、`workflows/annotation_preprocessing.nf` | isoform 合并：两条链都从外显子 1 开始比较，只合并窗口内每个外显子都一致的 isoform，并在各组自己的最后一个外显子处记录；合并组以成员级长表和组编号传递，不再反解析 `_` 连接的名字（见下） |
+| `src/gtf_processing.R`、`workflows/annotation_preprocessing.nf` | isoform 合并：两条链都从外显子 1 开始比较，只合并窗口内每个外显子都一致的 isoform，并在各组自己的最后一个外显子处记录；合并组以成员级长表和组编号传递，不再反解析 `_` 连接的名字；组内部分成员无 bulk 定量时不再丢弃整组（见下） |
 
 ## 测试
 
 - `Rscript tests/check_sparse_dge.R`：将稀疏 DGE 与上游 `3c31ffc` 的稠密脚本逐值对照，覆盖 EM-discarded、NaN/Inf、重复、空输入及 140000×16600 大矩阵。需要 Seurat、data.table、Matrix、argparse 等 R 包，且克隆中须有 `3c31ffc` 历史对象。
 - `python3 tests/check_dedup_tagger.py`：用合成 BAM 检查 tagger 和 samtools markdup；PATH 中需要 samtools，bam2bed 可选。
-- `Rscript tests/check_ip_filtering.R`：用合成 reads 检查 `ip_filtering.R`：空参考报错、显式放行、正负链正例剔除、阈值负例、格式错误报错，以及统计文件。
+- `Rscript tests/check_ip_filtering.R`：用合成 reads 检查 `ip_filtering.R`：空参考报错、显式放行、正负链正例剔除、阈值负例、格式错误报错、过滤前后没有 read 时报错或显式放行，以及统计文件。
 - `NEXTFLOW=<nextflow> bash tests/check_ip_reference.sh`：检查 `main.nf` 对 tar.gz / gz / 列数不对 / 不存在的 `--ipdb` 直接报错，以及 `ip_splitting` 空分片报错与 `--ip_allow_empty_chr` 放行（驱动脚本 `tests/check_ip_splitting.nf`）。
-- `Rscript tests/check_mapping_filtering.R [脚本路径]`：用合成 reads 检查 `mapping_filtering.R`：缺 UMI 的片段被删除；reads 落在两个不相连基因上的 UMI 保留 read 多的基因、平局删除；重叠基因中不能覆盖片段全部 read 的转录本被删除；stderr 计数。
-- `Rscript tests/check_gtf_processing.R [脚本路径]`：用合成注释检查 `gtf_processing.R` 两条链的 isoform 合并：3' 外显子剪接位点不同不合并、3' 端相差不超过 `de_threshold` 合并、只有每个外显子都一致的 isoform 才合并、同簇有更长 isoform 时较短的一致 isoform 仍合并（含单外显子和窗口截断的情形）；转录本名含 `_` 时仍合并、同一基因两组的拼接名相同（`{TV1_TV2, TV3}` 与 `{TV1, TV2_TV3}`）或在两个 3' 端簇的同一外显子处结束时不串组，日志组数与 `*_collapsed_isoforms.txt` 行数一致。
+- `Rscript tests/check_mapping_filtering.R [脚本路径]`：用合成 reads 检查 `mapping_filtering.R`：缺 UMI 的片段被删除；没有剩余 read 时报错、`--allow_empty` 放行；reads 落在两个不相连基因上的 UMI 保留 read 多的基因、平局删除；重叠基因中不能覆盖片段全部 read 的转录本被删除；stderr 计数。
+- `Rscript tests/check_gtf_processing.R [脚本路径]`：用合成注释检查 `gtf_processing.R` 两条链的 isoform 合并：3' 外显子剪接位点不同不合并、3' 端相差不超过 `de_threshold` 合并、只有每个外显子都一致的 isoform 才合并、同簇有更长 isoform 时较短的一致 isoform 仍合并（含单外显子和窗口截断的情形）；转录本名含 `_` 时仍合并、同一基因两组的拼接名相同（`{TV1_TV2, TV3}` 与 `{TV1, TV2_TV3}`）或在两个 3' 端簇的同一外显子处结束时不串组，日志组数与 `*_collapsed_isoforms.txt` 行数一致；组内部分成员无定量、全部无定量；整条染色体无定量时报错或显式放行。
+- `NEXTFLOW=<nextflow> bash tests/check_bam_splitting.sh [仓库根目录]`：用合成的 CellRanger 输出经 Nextflow 运行 `read_10x`、`bam_splitting`、`bedfile_conversion`（驱动脚本 `tests/check_bam_splitting.nf`）：不重建索引、缺 `.bai` 报错、空染色体报错与放行、BAM 损坏 / tagger 中途崩溃 / tagger 丢记录 / bam2bed 失败或截断时报错、Drop-seq 每个样本只建一次索引、改 `src/` 脚本后 `-resume` 重算。PATH 中需要 samtools、bam2bed、gawk、python 和带 Seurat 的 Rscript。
+- `python3 tests/check_src_version.py`：静态检查每个调用 `src/` 脚本的 process 都带有该脚本的版本令牌。
 
 ## 内部引物（IP）参考：显式报错
 
@@ -44,10 +48,10 @@
 
 - **(a) 缺 CB/UMI 的片段**：上游 `separate(frag.id, into=c("bc","umi"))` 后按 `is.na(frag.id)` 过滤，`frag.id` 永远非空，所以这一步从不删除任何片段。现按 `bc`/`umi` 为空或缺失删除，并在 stderr 打印删除数。本项目使用 `compound_cb_ub` 并以 `-D CB:` 过滤，缺 CB/UB 的 reads 在拆分时已被丢弃，预期删除数为 0。
 - **(c) 片段读段覆盖**：注释写明「每个片段映射到的转录本必须覆盖该片段的全部 read」，上游却写成 `filter(nb.readIDs_tot != nb.readIDs_tot)`（自己与自己比较，恒为 FALSE），从不删除。现改为 `nb.readIDs_counted != nb.readIDs_tot`，并在 stderr 打印删除的「片段-转录本」对数。
-- **(c) 的统计范围**：上游按 `frag.id`（CB::UMI）在整条染色体上统计 read 数。一个 UMI 的 reads 落在多个互不相连的基因上时（两个基因共享该片段的某条 read 才算相连），每个基因的转录本都覆盖不全，整个片段被删除。HRR568828 chr21 中这样的片段有 292 个，其中 GATD3/GATD3B 139 个、U2AF1 与其重复拷贝 45 个、SIK1/SIK1B 41 个。按 10 nt UMI 和每个细胞的分子数估算，GATD3 与 GATD3B 随机共用 UMI 的期望只有 0.0003 次，所以这些主要是同一个分子的 reads 被比对到两个旁系同源拷贝，真正的 UMI 碰撞（如 SOD1+TFF3）只有少数。现在先把共享 read 的基因连成一个位点，跨多个位点的片段只保留 read 最多的位点（与 Cell Ranger 把 UMI 计给 read 最多的基因一致），平局时删除整个片段，再在位点内做 (c)。若改为每个基因各自统计，这些旁系同源分子会在两个基因各计一次。
+- **(c) 的统计范围**：上游按 `frag.id`（CB::UMI）在整条染色体上统计 read 数。一个 UMI 的 reads 落在多个互不相连的基因上时（两个基因共享该片段的某条 read 才算相连），每个基因的转录本都覆盖不全，整个片段被删除。HRR568828 chr21 中这样的片段有 292 个，其中 GATD3/GATD3B 139 个、U2AF1 与其重复拷贝 45 个、SIK1/SIK1B 41 个。按 10 nt UMI 和每个细胞的分子数估算，GATD3 与 GATD3B 随机共用 UMI 的期望只有 0.0003 次，所以这些主要是同一个分子的 reads 被比对到两个旁系同源拷贝，真正的 UMI 碰撞（如 SOD1+TFF3）只有少数。现在先把共享 read 的基因连成一个位点，跨多个位点的片段只保留 read 最多的位点，平局时删除整个片段，再在位点内做 (c)。若改为每个基因各自统计，这些旁系同源分子会在两个基因各计一次。这条规则只是与 Cell Ranger 的「UMI 计给 read 最多的基因」思路相近，并不等同：这里按去重并经过 (a)、(b) 之后不同的 readID 投票，不看 MAPQ，且每条染色体分开处理，跨染色体的旁系同源仍会各计一次；Cell Ranger 按原始 read 计数，且只用 MAPQ 255 的 read（后一点依据对 Cell Ranger 的了解，未核对 10x 文档）。提交 `ae177eb` 的说明里写的「as Cell Ranger does」同样不准确，提交信息不再改动，以本段为准。
 - **spliced/unspliced 一致性**：上游 `!(ftrs %in% trs.todel)` 中的 `trs.todel` 是数据框，只有恰好一行时才可能匹配，因此这一步从不删除。现改用其 `ftrs` 列，并在 stderr 打印删除数。修正 (c) 之后，这一步能删除的对已经被 (c) 或剪接检查删除，预期为 0（chr21 实测为 0），保留它是为了与注释一致。
 - 实测（HRR568828 chr21，与 `87d793b` 对比，输入相同）：(c) 删除 266/88,472 对（`87d793b` 为 1,227/89,249）；跨位点片段 292 个，保留 175 个、平局删除 117 个；「片段-转录本」对由 78,984 增至 79,164，只增不减；readID 由 50,469 增至 52,786。**此后结果与上游不再等效。**
-- `reads_mapping_and_filtering` 的命令行增加 `--label <sample>:<chr>`。这同时改变了该 process 的脚本文本，使 Nextflow `-resume` 不会复用修正前的缓存（只改 R 脚本内容不会改变任务哈希）。
+- `reads_mapping_and_filtering` 的命令行增加 `--label <sample>:<chr>`。这同时改变了该 process 的脚本文本，使 Nextflow `-resume` 不会复用修正前的缓存（当时只改 R 脚本内容不会改变任务哈希，现已由版本令牌解决，见「缓存」）。
 
 ## gtf_processing.R：isoform 合并（已修正，2026-12-15）
 
@@ -85,7 +89,82 @@
 
 **等效性：**2026-12-23 用 `5a028fa` 运行（2026-12-16，8 个文库联合）的 25 个 `isoform_selection_weighting` 任务的输入（GENCODE v44 各染色体注释和 `merge_quants.txt`，参数 600 / 30）重跑本版本，与任务输出逐个比较：`<chr>.exons`、`<chr>.exons_unique`、`<chr>_collapsed_isoforms.txt` 在 25 条染色体上全部逐字节相同（19,393 个合并组）。
 
-**缓存：**本改动只改 `src/gtf_processing.R`，不改变任何 process 脚本文本，因此不会使 Nextflow 任务哈希失效；在 GENCODE v44 上输出与 `5a028fa` 完全一致，所以复用旧缓存不改变结果，但在其他注释上行为不同（修复了静默丢失合并）。
+**缓存：**该提交（`0fc9f76`）只改 `src/gtf_processing.R`，单独使用时不会使 Nextflow 任务哈希失效；之后加入的版本令牌（见「缓存」）已解决这一点。
+
+### 组内部分成员无 bulk 定量（已修正，2026-12-23）
+
+**问题（上游即存在）：**选代表时用 `max(bulk_TPMperc)`。组内只要有一个成员不在 `merge_quants.txt` 中，最大值就是 `NA`，`filter(bulk_TPMperc == check)` 把整组删掉，已定量的成员也一起消失。例如 CCDC8 的 201 与 202 坐标相同，只有 202 有定量，结果整个基因不在 chr19 的 `.exons` 里。
+
+**改动（`src/gtf_processing.R`）：**代表只在已定量的成员中选（`na.rm = TRUE`）；代表的 3' 端仍取全组（含无定量成员）最远的位置，与原来的规则相同。所有成员都没有定量的组仍整组丢弃，并在 stderr 打印被丢弃的组数和涉及的基因数。TPM 并列的处理不变。
+
+**实测：**用上面同一批 25 个任务的输入，与 `0fc9f76` 的输出比较：19,393 个合并组中有 166 组含无定量成员，其中 150 组有已定量成员、16 组（16 个基因）全部没有。新输出恰好多出这 150 组的 155 个代表转录本（TPM 并列的组保留多个，共 307 行外显子），与由 `merge_quants.txt` 单独推算的预期集合逐个相同；原有各行一行未少、顺序未变，16 组仍被丢弃，`<chr>_collapsed_isoforms.txt` 逐字节相同。14 个基因重新出现在 `.exons` 中：ADO、AMY1B、CCDC8、ELOA3CP、ENSG00000287725、H1-10、HES3、LZTS3、OPRL1、OR51F2、SSX4B、TNKS2、TP53TG3F、UFSP1；另有 10 个基因因找回第二个 isoform 而不再列入 `.exons_unique`。**此后结果与 `0fc9f76` 不再相同。**
+
+## 空染色体：显式报错（2026-12-23）
+
+**问题（上游即存在）：**`bam_splitting` 和 `isoform_selection_weighting` 的输出是 `optional`，某条染色体没有 read 或没有任何已定量的转录本时只打印一句话，任务成功，该染色体（条形码后缀不匹配时是整个样本）从后续结果中消失。`mapping_filtering.R` 和 `ip_filtering.R` 没有剩余 read 时也会写出空表继续。
+
+**改动：**以下情况默认报错退出，信息中给出样本、染色体和文件：
+
+- `bam_splitting`：按条形码过滤和去重后没有 read（包括 BAM 中没有这条染色体；samtools 1.20 对此只警告并返回 0）；
+- `isoform_selection_weighting`：该染色体的转录本都没有 bulk 定量；
+- `reads_mapping_and_filtering`：过滤后没有 read；`ip_filtering`：过滤前或过滤后没有 read。
+
+确实允许为空时，用 `--allow_empty_chr`（逗号分隔的染色体名，默认空）列出，例如 `--allow_empty_chr chrY`；放行时向 stderr 写 WARNING。它对所有样本生效，与只管 IP 参考的 `--ip_allow_empty_chr` 相互独立。11-26 的运行中 8 个文库的 25 条染色体都有 read，最少的 chrY 也有结果，所以该数据不需要这个参数。
+
+## bam_splitting：使用 CellRanger 的索引（2026-12-23）
+
+上游的每个 `bam_splitting` 任务都先对整份 BAM 执行 `samtools index`（8 个文库 × 25 条染色体 = 200 次，每次读完 40–65 GB），而 CellRanger 的 `.bai` 已经传到该 process 却没有使用。现在 `.bam` 和 `.bai` 都作为 `path` 输入，以符号链接放入任务目录的 `input_bam/`，用 `samtools view -X <bam> <bai> <chr>` 读取。`read_10x` 检查 CellRanger 目录中的两个文件，缺失或为空时报错，不会改为自己建索引。
+
+Drop-seq 的 samplesheet 不提供索引，改由新的 process `dropseq_bam_index` 每个样本建一次。
+
+**等效性：**区域查询的结果与使用哪份索引无关。用 HRR568828 的 CellRanger BAM（39.9 GB）和自带 `.bai` 执行新命令（`compound_cb_ub`），chrY 得到 7,448 条，`samtools view` 的 md5 与旧命令发布的 `chrY.bam` 相同；读取该染色体并排序用时 0.7 秒。
+
+## 管道错误不再被忽略（2026-12-23）
+
+Nextflow 以 `bash -ue` 运行任务，没有 `pipefail`，管道前段失败时后段会正常收尾，写出合法但被截断的文件，任务显示成功。
+
+- `bam_splitting`（两个 Drop-seq 分支和 Chromium 分支）、`bedfile_conversion`：加 `set -o pipefail`。空 BAM 的判断由 `samtools view | head -1` 改为 `samtools view -c`，因为前者在 `pipefail` 下会因 SIGPIPE 失败。
+- tagger（`compound_cb_ub`）：要求「写入标签数 + 跳过数 = 输入 BAM 记录数」且「写入标签数 = 输出 BAM 记录数」，否则报错。
+- `bedfile_conversion`：`bam2bed` 内部读取 BAM 失败时仍返回 0（实测截断或损坏的 BAM 只输出 2,735/4,000 条且退出码为 0），`pipefail` 对它无效。`bam2bed --do-not-sort` 保持 read 顺序，因此另外检查 BED 的最后一条 read 就是 BAM 的最后一条。
+- 没有改的管道：`ip_splitting` 中判断 gzip 的 `head -c 2 | od | tr`，它只读两个字节，读取失败时随后的 `gawk` 会对同一文件报错。其余 process 没有管道。没有全局设置 `process.shell`，以免影响未检查的脚本。
+
+## 缓存：src/ 脚本的版本令牌（2026-12-23）
+
+**问题：**Nextflow 的任务哈希不包含 `${baseDir}/src/*.R` 的内容，只改脚本时 `-resume` 会静默复用旧结果。
+
+**实测（Nextflow 25.04.7，`-dump-hashes`，两次运行之间把脚本内容由 v1 改为 v2）：**
+
+| 写法 | 改脚本后 |
+|---|---|
+| `bin/x.R`，按名字调用 | 哈希改变，重算 |
+| `Rscript ${projectDir}/bin/x.R` | 哈希不变，复用旧结果 |
+| `Rscript ${projectDir}/src/x.R`（原写法） | 哈希不变，复用旧结果 |
+| 脚本文本中直接写 `${src_version(['x.R'])}` | 哈希不变，复用旧结果 |
+| `script:` 内 `def v = src_version(...)`，文本中写 `${v}` | 哈希不变，复用旧结果 |
+| 模块级变量 `SRC_X = src_version(['x.R'])`，文本中写 `${SRC_X}` | 哈希改变，重算 |
+| `ext src: { src_version(['x.R']) }`，文本中写 `${task.ext.src}` | 哈希改变，重算 |
+| 作为 `val` 输入 | 哈希改变，重算 |
+
+原因：参与哈希的是 `script:` 块**未展开的源码**，加上其中引用的全局变量（以及 `task.ext.*`、`params.*`）的值；函数调用的返回值和局部变量不参与。
+
+**做法：**`workflows/fork_helpers.nf` 的 `src_version()` 返回 `<脚本>=<md5>`，各 `.nf` 文件把它赋给不带 `def` 的模块级变量 `SRC_*`，process 脚本以注释行 `#src: ${SRC_*}` 引用。没有选 `bin/`：需要移动全部脚本并改变调用方式，而且按路径调用时无效。新增调用 `src/` 脚本的 process 时必须照此引用，`tests/check_src_version.py` 会检查。`scalpel_library.R` 由 `analysis_samples.R` 加载，两者在同一个令牌里。
+
+同理，函数内部读取的 `params` 不进入哈希，所以 `--ip_allow_empty_chr` 和 `--allow_empty_chr` 改为在 `script:` 块里作为实参传给 `chr_listed()`，修改这两个参数后相关任务会重算。
+
+本批修改使调用 `src/` 脚本的任务以及 `bam_splitting`、`bedfile_conversion` 的哈希一次性全部改变，这些任务需要重跑。
+
+## bam_splitting 不做 MAPQ 过滤：依据与影响
+
+`bam_splitting` 的 `samtools view` 没有 `-q 255`，与上游相同。Cell Ranger（STAR）给唯一比对的 read 标 MAPQ 255；多重比对的 read 只保留主比对，MAPQ 较低。这些 read 会进入去重、mapping、IP 过滤和 EM 定量。HRR568828 chr21 带 `CB` 的 3,221,410 条 read 中，MAPQ < 255 的有 229,945 条（7.1%），没有次要比对（只统计了一个文库的一条染色体）。
+
+**决定（2026-12-23）：不加过滤。**依据：
+
+- 这是上游的设计，不是程序错误；
+- 与 scAPAtrap 的口径一致：其 `findUniqueMap` 只用 `-F 256` 去掉次要比对，也没有 `-q 255`；只在 SCALPEL 一侧过滤会拉大两个工具在旁系同源基因上的差异；
+- 最终矩阵是 `tr_prob` × Cell Ranger 的基因 UMI 数，基因总量由 Cell Ranger 的计数决定，低 MAPQ 的 read 只影响基因内各 isoform 的比例；
+- 跨位点的片段（chr21 有 292 个，其中 225 个落在近乎相同的基因拷贝上）已由多数位点规则处理。
+
+**影响与未核实之处：**旁系同源或重复基因的 isoform 比例可能受多重比对 read 影响，解释这类基因时需注意。这 7.1% 中有多少通过后续过滤进入定量，以及 292 个跨位点片段自身的 MAPQ 分布，都没有核实。
 
 ## dedup_mode
 
@@ -115,7 +194,9 @@ Chromium 分支始终使用 `-D CB:${bc_path}` 过滤细胞。未传 `--barcodes
 
 ## 资源与运行时限
 
-`nextflow.config` 里的 40 核、350 GB、2000 h 是作者机器的设置。其他机器应通过 `-c <file>` 覆盖；覆盖文件没有设置的项取 `nextflow.config` 的值。
+`nextflow.config` 的资源段与上游 `3c31ffc` 相同：`params.cpus = 16`、`params.memory = 40.GB`，`big_rec` 3 核 / 4 h，`small_rec` 2 核 / 4 h、`maxRetries = 3`、退出码 137 时重试。`912dc57`（2026-02，本 fork 使用者的机器设置，不是上游作者的）曾改为 40 核、350 GB、`big_rec` 占满全部核、`small_rec` 40 核、2000 h、`maxRetries = 1`，2026-12-23 已还原；`errorStrategy` 两边相同，未被它改动。
+
+上游的值对本项目的数据偏小（尤其是 4 h 时限），机器相关的设置应通过 `-c <file>` 给出；覆盖文件没有设置的项取 `nextflow.config` 的值，因此重试策略也应写在覆盖文件里。
 
 ## 在 scAPA_Agent 中的用法
 
